@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { collect, type Store } from "../server/collect";
 import { estimate, record, type History } from "../server/ruler";
-import { geometry } from "../client/geometry";
+import { project } from "../client/project";
 import { FIVE, WEEK, FRESH } from "../shared/report";
 const now = Date.UTC(2032, 1, 1);
 const iso = (t: number) => new Date(t).toISOString();
@@ -157,16 +157,24 @@ test("dashboard reference: precise 20% scale, measured opening and time cursor",
   assert.equal(m.scale?.size, 20);
   assert.equal(m.scale?.quality, "precise");
   assert.equal(m.scale?.anchor, 80);
-  assert.deepEqual(geometry(m, now).cuts, [20, 40, 60, 80]);
-  assert.equal(geometry(m, now).pace, 76);
-  assert.equal(geometry(m, short).pace, null);
+  const d = project(collect([report(now + 1, 80, 36)], state, now))!;
+  const r = d.accounts[0].activity.rulers[0];
+  assert.ok("slot" in r);
+  assert.equal(r.slot?.openedPct, 20);
+  assert.equal(r.slotPct, 20);
+  assert.equal(r.fiveHourId, d.accounts[0].windows[0].id);
+  assert.equal(r.weeklyId, d.accounts[0].windows[1].id);
 });
 test("weak estimates do not draw cuts", () => {
   const state = {};
   run(state);
   const m = run(state, report(now + 1, 30, 21));
   assert.equal(m.scale?.quality, "weak");
-  assert.deepEqual(geometry(m, now).cuts, []);
+  assert.equal(
+    project(collect([report(now + 1, 30, 21)], state, now))?.accounts[0]
+      .activity.rulers[0].status,
+    "weak",
+  );
 });
 test("continuous weekly observations chain across short resets", () => {
   const h: History = { segments: [], count: 0 };

@@ -1,0 +1,1152 @@
+// Adapted from paseo-usage-dashboard server/index.html (MIT, see NOTICE).
+// Static HtmlFrame document. Report values arrive only via postMessage.
+export const dashboard = String.raw`<meta name="color-scheme" content="dark">
+<style>
+  :root {
+    background: var(--bg);
+    --bg: #141517;
+    --card: #1b1c1f;
+    --border: #2a2c30;
+    --pill: #2c2e33;
+    --track: #34373e;
+    --fg: #eceef2;
+    --dim: #8c919c;
+    --ok: #6cb17b;
+    --warning: #c09664;
+    --danger: #d8847b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 18px 16px 32px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+    max-width: 680px;
+    margin-inline: auto;
+  }
+  header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  h1 { font-size: 22px; font-weight: 700; margin: 0 0 4px; letter-spacing: -0.02em; }
+  #meta { color: var(--dim); font-size: 12.5px; }
+  #meta.stale { color: var(--warning); }
+  .actions { display: flex; gap: 6px; padding-top: 2px; }
+  .btn {
+    background: var(--card);
+    color: var(--dim);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+    cursor: pointer;
+    line-height: 1.3;
+  }
+  .btn:hover { color: var(--fg); border-color: #3d4048; }
+  .btn.active { color: var(--fg); background: var(--pill); border-color: #4a4e57; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin-bottom: 12px;
+  }
+  /* Keep the original title row height after dropping the thread badge. */
+  .meter-view .card-head { min-height: calc(11.5px * 1.45 + 6px); }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .icon { width: 16px; height: 16px; flex: 0 0 16px; display: block; opacity: 0.85; }
+  .name { font-size: 15px; font-weight: 600; }
+  .plan {
+    background: var(--pill);
+    color: #b4b9c4;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .card-updated {
+    color: var(--dim);
+    font-size: 12px;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  body.editing .card-updated { display: none; }
+  .reorder { display: none; gap: 4px; }
+  body.editing .reorder { display: flex; }
+  .move {
+    background: var(--pill);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    width: 28px;
+    height: 26px;
+    font-size: 13px;
+    cursor: pointer;
+    padding: 0;
+  }
+  .move:disabled { opacity: 0.3; cursor: default; }
+  .row { margin: 13px 0; }
+  .row:last-child { margin-bottom: 0; }
+  .row-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 13.5px;
+    margin-bottom: 6px;
+  }
+  .row-left { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; flex-wrap: wrap; }
+  .row-label { font-weight: 500; min-width: 0; }
+  .row-slots { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .row-right { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+  .row-pct { font-variant-numeric: tabular-nums; font-weight: 500; white-space: nowrap; }
+  span.bar { display: block; }
+  .bar { height: 6px; background: var(--track); border-radius: 999px; overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 999px; background: var(--ok); }
+  .bar i.warning { background: var(--warning); }
+  .bar i.danger { background: var(--danger); }
+  .with-usable .row-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .with-usable .row-pct { flex: none; }
+  .usable { color: var(--dim); font-size: 12px; }
+  .sub { color: var(--dim); font-size: 12px; margin-top: 6px; }
+  .kv {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    margin-top: 12px;
+    font-size: 13px;
+  }
+  .kv span:first-child { color: var(--dim); }
+  .kv span:last-child { color: var(--fg); font-weight: 500; }
+  .note { color: var(--dim); font-size: 13px; margin-top: 6px; }
+  .note.stale-note { color: var(--warning); }
+  .stale-card .plan { opacity: 0.72; }
+  .stale-body {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--border);
+    opacity: 0.58;
+  }
+  .stale-body .row:first-child,
+  .stale-body .kv:first-child { margin-top: 0; }
+  .stale-body .bar i { background: var(--dim); }
+  .stale-body .row.reset-passed { opacity: 0.78; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .seg .btn { border: 0; border-radius: 0; }
+  .seg .btn + .btn { border-left: 1px solid var(--border); }
+  .meter { position: relative; display: block; transform-origin: top left; }
+  .meter.has-ruler { padding-bottom: 6px; }
+  .meter .bar { position: relative; z-index: 1; }
+  .bar.has-active-slot > i:first-child { opacity: 0.72; }
+  .bar i.notch { position: absolute; top: 0; height: 2px; width: 2px; margin-left: -1px;
+    border-radius: 0; background: var(--card); opacity: 0.85; pointer-events: none; z-index: 2; }
+  .bar i.notch.prelim { opacity: 0.55; }
+  .bar i.slot-rem { position: absolute; top: 0; bottom: 0; height: auto; border-radius: 0;
+    background: #8ee09e; opacity: 1; pointer-events: none; z-index: 1; }
+  .bar i.slot-rem.warning { background: #e3b77e; }
+  .bar i.slot-rem.danger { background: #f29d94; }
+  .cut { position: absolute; top: 6px; height: 4px; width: 2px; margin-left: -1px;
+    background: var(--dim); opacity: 0.85; pointer-events: none; z-index: 2; }
+  .cut.prelim { opacity: 0.55; }
+  .pace { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px;
+    background: var(--fg); border-radius: 1px; pointer-events: none; z-index: 3; }
+  .slot { position: absolute; top: -3px; height: 12px; box-sizing: border-box;
+    border: 1px solid #b6bfcb; border-radius: 3px;
+    pointer-events: none; z-index: 2; }
+  .slot-pace { position: absolute; top: -2px; height: 10px; width: 2px; margin-left: -1px;
+    background: var(--fg); opacity: 0.92; border-radius: 1px; pointer-events: none; z-index: 3; }
+  .bar i.stripe { position: absolute; top: 0; bottom: 0; height: auto; border-radius: 0;
+    background: #4f5563; opacity: 1; z-index: 1; }
+  .bar i.stripe.warning { background: #595552; }
+  .bar i.stripe.danger { background: #5c5052; }
+  .stale-body .bar i.slot-rem,
+  .stale-body .bar i.slot-rem.warning,
+  .stale-body .bar i.slot-rem.danger { background: #a8aeb9; }
+  .stale-body .bar i.stripe,
+  .stale-body .bar i.stripe.warning,
+  .stale-body .bar i.stripe.danger { background: #5a5f6b; }
+  .stale-body .slot { border-color: #9ba1ad; }
+  .stale-body .pace,
+  .stale-body .slot-pace { background: #c5cad4; }
+  .stale-body .act-detail { color: var(--fg); }
+  .row.has-pool-popup { position: relative; }
+  .pool-hit { cursor: pointer; border-radius: 4px; }
+  .pool-hit:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+  .act-detail {
+    position: absolute;
+    inset-inline: 0;
+    top: 100%;
+    z-index: 3;
+    margin-top: 4px;
+    box-shadow: 0 6px 18px #0003;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--dim);
+    font-size: 12px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .act-detail[hidden] { display: none; }
+  .act-detail-line + .act-detail-line { margin-top: 3px; }
+  @media (forced-colors: active) {
+    .bar i.stripe { forced-color-adjust: none; opacity: 1; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
+    .cut { background: CanvasText; }
+    .pace, .slot-pace { background: CanvasText; }
+    .slot { border-color: CanvasText; }
+    .act-detail { border-color: CanvasText; }
+    .stale-body { border-top-color: CanvasText; }
+  }
+  @media (max-width: 420px) {
+    header { flex-wrap: wrap; }
+    .actions { width: 100%; justify-content: flex-end; }
+    .card { padding: 14px 14px; }
+    .card-head { flex-wrap: wrap; }
+    .card-title { flex-wrap: wrap; }
+  }
+</style>
+<header>
+  <div>
+    <h1 id="title">Paseo Usage</h1>
+    <div id="meta">Loading…</div>
+  </div>
+  <div class="actions">
+    <div class="seg" role="group" id="modeSeg">
+      <button id="modePaseo" class="btn" type="button" data-mode="paseo">Paseo</button>
+      <button id="modeActivity" class="btn" type="button" data-mode="activity">Activity</button>
+    </div>
+    <button id="editBtn" class="btn" type="button">Order</button>
+  </div>
+</header>
+<div id="app"></div>
+<script>
+const STALE_MIN = 20;
+const OBS_FRESH_MS = 1200000;      // activity overlays need a recent observation (aligned with 20m stale threshold)
+const FIVE_HOUR_S = 18000;
+const WEEK_S = 604800;
+const MIN_CUT_PCT = 2;             // denser ruler cuts would be unreadable
+const FUTURE_SKEW_MS = 60000;
+const AGY_WINDOW_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
+const AGY_POOLS = [["gemini", "gemini-5h", "gemini-weekly"], ["3p", "3p-5h", "3p-weekly"]];
+const IS_KO = (navigator.language || "").toLowerCase().startsWith("ko");
+let lastDoc = null;
+const openPools = new Set();
+function closePoolPopups() {
+  openPools.clear();
+  document.querySelectorAll('[aria-controls][aria-expanded="true"]').forEach(el => {
+    el.setAttribute("aria-expanded", "false");
+    const pop = document.getElementById(el.getAttribute("aria-controls"));
+    if (pop) pop.hidden = true;
+  });
+}
+document.addEventListener("click", ev => {
+  if (!ev.target.closest(".has-pool-popup")) closePoolPopups();
+});
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape") closePoolPopups();
+});
+
+const T = IS_KO ? {
+  lang: "ko",
+  title: "Paseo 사용량",
+  loading: "불러오는 중…",
+  loadErr: "데이터를 불러오지 못함",
+  order: "순서",
+  modeActivity: "활동",
+  elapsed: e => "5시간 중 " + e + "% 경과",
+  slotPrecise: (s, lo, hi) => "5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
+  slotPrelim: (s, lo, hi) => "초기 추정 · 5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
+  slotNow: (a, s) => "이번 5시간 " + a + "/" + s + "%p 사용",
+  limitedDetail: (early, range) => "주간 한도로 제한" + (range ? " (실사용 " + range + ")" : "") + (early ? " · 주간 리셋 전까지" : ""),
+  rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + "회",
+  rowSlotsTip: (left, total, afterActive) => afterActive
+    ? "이번 5시간 소진 후 " + left + "회 남음 / 주간 총 " + total + "회분"
+    : left + "회 남음 / 주간 총 " + total + "회분",
+  rulerStatus: s => ({
+    weak: "주간 눈금 보류 · 변화량 부족 (반올림 오차 범위 내)",
+    insufficient: "주간 눈금 보류 · 관측 축적 중",
+    inconsistent: "주간 눈금 보류 · 구간 비율 불일치",
+    ambiguous: "주간 눈금 보류 · 창 구성 모호",
+    unavailable: "주간 눈금 없음 · 현재 창 정보 없음",
+    unpaired: "주간 눈금 없음 · 짝지을 5시간 창 없음",
+  }[s] || "주간 눈금 없음 · 아직 측정되지 않음"),
+  detailToggleLabel: (name, prelim) => name + " 활동 상세" + (prelim ? " (초기 추정)" : ""),
+  activityMissing: "활동 데이터 없음",
+  done: "완료",
+  updated: x => "마지막 갱신 " + x,
+  stale: " · 수집기 업데이트가 멈춘 것 같아요",
+  justNow: "방금",
+  minsAgo: m => m + "분 전",
+  hrsAgo: h => h + "시간 전",
+  daysAgo: d => d + "일 전",
+  pctLeft: p => p + "% 남음",
+  usable: (p, early) => (early ? "주간 리셋 전까지 " : "") + "실사용 ≈" + p + "%",
+  balLeft: v => v + " 남음",
+  unavail: p => "사용량을 가져오지 못함" + (p ? " (" + p + ")" : ""),
+  resetSoon: "곧 재설정",
+  resetPassed: s => "재설정 시각 지남 · " + s,
+  resetPassedNoTime: "재설정 시각 지남",
+  limitReached: "한도에 도달함",
+  mayHaveRunOut: "한도를 소진했을 수 있음",
+  runsOutAt: s => s + "에 한도에 도달",
+  resetIn: (d, h, m) => d > 0
+    ? (h > 0 ? d + "일 " + h + "시간 후 재설정" : d + "일 후 재설정")
+    : h > 0
+      ? (m > 0 ? h + "시간 " + m + "분 후 재설정" : h + "시간 후 재설정")
+      : m + "분 후 재설정",
+  absTime: (t, days) => {
+    const h = t.getHours(), m = String(t.getMinutes()).padStart(2, "0");
+    const clock = (h < 12 ? "오전 " : "오후 ") + (h % 12 || 12) + ":" + m;
+    const wk = ["일", "월", "화", "수", "목", "금", "토"][t.getDay()];
+    if (days === 0) return clock;
+    if (days < 6) return wk + " " + clock;
+    return (t.getMonth() + 1) + "월 " + t.getDate() + "일 (" + wk + ") " + clock;
+  },
+} : {
+  lang: "en",
+  title: "Paseo Usage",
+  loading: "Loading…",
+  loadErr: "Failed to load usage data",
+  order: "Order",
+  modeActivity: "Activity",
+  elapsed: e => e + "% of 5h elapsed",
+  slotPrecise: (s, lo, hi) => "1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
+  slotPrelim: (s, lo, hi) => "Preliminary · 1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
+  slotNow: (a, s) => "This 5h: " + a + " of " + s + "pp used",
+  limitedDetail: (early, range) => "Capped by weekly quota" + (early ? " until weekly reset" : "") + (range ? " (" + range + " usable)" : ""),
+  rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + " ×5h",
+  rowSlotsTip: (left, total, afterActive) => afterActive
+    ? left + " left after this 5h / " + total + " per week"
+    : left + " left / " + total + " per week",
+  rulerStatus: s => ({
+    weak: "Weekly ruler withheld · change within rounding error",
+    insufficient: "Weekly ruler: gathering evidence",
+    inconsistent: "Weekly ruler: inconsistent segments",
+    ambiguous: "Weekly ruler: ambiguous window layout",
+    unavailable: "Weekly ruler: unavailable for current window",
+    unpaired: "Weekly ruler: no paired 5h window",
+  }[s] || "Weekly ruler: not yet measured"),
+  detailToggleLabel: (name, prelim) => name + " activity details" + (prelim ? " (preliminary estimate)" : ""),
+  activityMissing: "Activity data unavailable",
+  done: "Done",
+  updated: x => "Updated " + x,
+  stale: " · Collector updates may have stopped",
+  justNow: "just now",
+  minsAgo: m => m + "m ago",
+  hrsAgo: h => h + "h ago",
+  daysAgo: d => d + "d ago",
+  pctLeft: p => p + "% left",
+  usable: (p, early) => "≈" + p + "% usable" + (early ? " until weekly reset" : ""),
+  balLeft: v => v + " left",
+  unavail: p => "Usage unavailable" + (p ? " (" + p + ")" : ""),
+  resetSoon: "Resetting soon",
+  resetPassed: s => "Reset passed · " + s,
+  resetPassedNoTime: "Reset passed",
+  limitReached: "Limit reached",
+  mayHaveRunOut: "May have run out",
+  runsOutAt: s => "runs out " + s,
+  resetIn: (d, h, m) => d > 0
+    ? (h > 0 ? "Resets in " + d + "d " + h + "h" : "Resets in " + d + "d")
+    : h > 0
+      ? (m > 0 ? "Resets in " + h + "h " + m + "m" : "Resets in " + h + "h")
+      : "Resets in " + m + "m",
+  absTime: (t, days) => {
+    const clock = t.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    if (days === 0) return clock;
+    if (days < 6) return t.toLocaleDateString("en-US", { weekday: "short" }) + " " + clock;
+    return t.toLocaleDateString("en-US", { month: "short", day: "numeric", weekday: "short" }) + ", " + clock;
+  },
+};
+
+document.documentElement.lang = T.lang;
+document.title = T.title;
+document.getElementById("title").textContent = T.title;
+document.getElementById("meta").textContent = T.loading;
+document.getElementById("editBtn").textContent = T.order;
+document.getElementById("modeActivity").textContent = T.modeActivity;
+
+let viewMode = "activity";
+let order = [];
+function preferences() {
+  window.parent.postMessage({ mode: viewMode, order }, "*");
+}
+
+function isFresh(iso, nowMs, maxAgeMs) {
+  const ts = Date.parse(iso || "");
+  if (!Number.isFinite(ts)) return false;
+  const age = nowMs - ts;
+  return age >= -FUTURE_SKEW_MS && age <= maxAgeMs;
+}
+
+function activityState(doc, nowMs) {
+  const act = doc && doc.activity;
+  if (!act || typeof act !== "object") return { present: false, ok: false, nowMs };
+  return { present: true, recentSnapshot: isFresh(doc.generatedAt, nowMs, OBS_FRESH_MS), nowMs };
+}
+
+const num = v => typeof v === "number" && Number.isFinite(v);
+const r1 = v => String(Math.round(v * 10) / 10);
+const clamp = v => Math.max(0, Math.min(100, v));
+const pos = (node, left, width) => {
+  const l = clamp(left);
+  node.style.left = l + "%";
+  if (node.setAttribute) node.setAttribute("data-pct", String(l));
+  if (width != null) {
+    const w = Math.max(0, clamp(left + width) - l);
+    node.style.width = w + "%";
+    if (node.setAttribute) node.setAttribute("data-w", String(w));
+  }
+  return node;
+};
+
+function snapMeters() {
+  if (typeof document === "undefined" || !document.querySelectorAll) return;
+  const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+  const tickDev = Math.max(1, Math.round(1.5 * dpr));
+  const halfDev = Math.floor(tickDev / 2);
+  const tickCss = (tickDev / dpr) + "px";
+  // Measure unshifted layout in one pass so repeated resizes never accumulate offsets.
+  const meters = Array.from(document.querySelectorAll(".meter")).filter(m => m.getBoundingClientRect);
+  for (const m of meters) {
+    m.style.top = "";
+    m.style.transform = "";
+  }
+  const boxes = meters.map(m => m.getBoundingClientRect());
+  const barHeight = meters[0]?.querySelector(".bar")?.offsetHeight;
+  if (!barHeight) return;
+  const barPx = Math.max(1, Math.round(barHeight * dpr));
+  const scale = barPx / (barHeight * dpr);
+  // The 12px outline is centered on the 6px bar. Keep equal whole-device-pixel
+  // margins on both sides, including the border, even for odd bar heights.
+  const outlineHeight = document.querySelector(".meter .slot")?.offsetHeight ?? barHeight;
+  const outlinePx = barPx + 2 * Math.round((outlineHeight - barHeight) * dpr / 2);
+  meters.forEach((m, i) => {
+    const { width: mw, top } = boxes[i];
+    if (!(mw > 0)) return;
+    // Layout may round before painting. Start on a whole CSS pixel, then
+    // translate the entire meter to the nearest physical pixel at paint time.
+    const y = Math.round(top);
+    m.style.top = (y - top) + "px";
+    const dy = Math.round(top * dpr) / dpr - y;
+    m.style.transform = "translateY(" + dy + "px) scaleY(" + scale + ")";
+    const slot = m.querySelector(".slot");
+    if (slot) slot.style.transform = "scaleY(" + outlinePx / (outlineHeight * dpr * scale) + ")";
+    m.querySelectorAll("[data-pct]").forEach(el => {
+      const l = parseFloat(el.getAttribute("data-pct"));
+      if (!Number.isFinite(l)) return;
+      const x0Dev = Math.round((l / 100) * mw * dpr);
+      const ws = el.getAttribute("data-w");
+      if (ws != null) {
+        const w = parseFloat(ws);
+        if (Number.isFinite(w)) {
+          const x1Dev = Math.round(((l + w) / 100) * mw * dpr);
+          el.style.left = (x0Dev / dpr) + "px";
+          el.style.width = (Math.max(0, x1Dev - x0Dev) / dpr) + "px";
+        }
+      } else {
+        el.style.left = ((x0Dev - halfDev) / dpr) + "px";
+        el.style.marginLeft = "0";
+        el.style.width = tickCss;
+      }
+    });
+  });
+}
+
+// Current observation of a live card; overlays never extrapolate past a reset.
+function liveCard(a, st) {
+  return st.present && a.status === "available" && !a.cached &&
+    isFresh(a.observedAt || a.successfulAt, st.nowMs, OBS_FRESH_MS);
+}
+
+// Fraction of a verified, started 5h window that has elapsed (time only, not usage).
+function fiveHourElapsed(w, nowMs) {
+  if (w.durationSeconds !== FIVE_HOUR_S) return null;
+  const reset = Date.parse(w.resetsAt || "");
+  if (!Number.isFinite(reset) || reset <= nowMs) return null;
+  const elapsed = nowMs - (reset - FIVE_HOUR_S * 1000);
+  if (elapsed < 0) return null;
+  return Math.min(1, elapsed / (FIVE_HOUR_S * 1000));
+}
+
+function accountSource(a) {
+  return (a && (a.source || String(a.key || "").split("#")[0])) || "";
+}
+
+// Normalize only verified AGY pairs (Gemini 5h->wk, then 3p 5h->wk); preserve unknown
+// windows in their original positions and leave non-AGY providers untouched.
+function displayWindows(a) {
+  const list = (a && a.windows) || [];
+  if (accountSource(a) !== "antigravity") return list;
+  const seen = new Set();
+  const slots = [];
+  const known = [];
+  for (let i = 0; i < list.length; i++) {
+    const w = list[i];
+    const id = w && w.id;
+    if (id && AGY_WINDOW_ORDER.includes(id)) {
+      if (seen.has(id)) return list;   // duplicate known ID: do not reorder
+      seen.add(id);
+      slots.push(i);
+      known.push(w);
+    }
+  }
+  if (!known.length) return list;
+  known.sort((x, y) => AGY_WINDOW_ORDER.indexOf(x.id) - AGY_WINDOW_ORDER.indexOf(y.id));
+  const out = list.slice();
+  for (let i = 0; i < slots.length; i++) out[slots[i]] = known[i];
+  return out;
+}
+
+function accountRulers(a) {
+  const act = a && a.activity;
+  if (!act || typeof act !== "object") return [];
+  if (Array.isArray(act.rulers)) return act.rulers;
+  return act.ruler ? [act.ruler] : [];
+}
+
+function rulerForWeekly(a, w) {
+  if (!w || w.durationSeconds !== WEEK_S || !w.id) return null;
+  if ((a.windows || []).filter(x => x && x.id === w.id).length !== 1) return null;
+  const list = accountRulers(a);
+  const byId = list.filter(r => r && r.weeklyId === w.id);
+  if (byId.length === 1) return byId[0];
+  if (byId.length > 1) return null;
+  // Single account-level status object (e.g. {status: "insufficient"}) without weeklyId
+  if (list.length === 1 && list[0] && !list[0].weeklyId && list[0].status && list[0].status !== "ok") {
+    return list[0];
+  }
+  return null;
+}
+
+function validRuler(a, w, nowMs, allowWeak = false) {
+  const r = rulerForWeekly(a, w);
+  if (!r || (r.status !== "ok" && !(allowWeak && r.status === "weak")) || r.weeklyId !== w.id || typeof r.fiveHourId !== "string" || !r.fiveHourId) return null;
+  if (!(Date.parse(w.resetsAt || "") > nowMs)) return null;
+  if (![r.slotPct, r.slotLow, r.slotHigh].every(num) ||
+      !((r.status === "weak" ? r.slotLow === 0 && r.slotPct > 0 : r.slotLow > 0) && r.slotLow <= r.slotPct && r.slotPct <= r.slotHigh && r.slotHigh <= 100)) return null;
+  return r;
+}
+
+// A recently collected historical ratio survives provider inactivity.
+// Only a fresh provider observation may describe the active 5h slot.
+function weeklyEstimate(a, w, st, allowWeak = false) {
+  if (!st.present || (a.status !== "available" && !a.cached)) return null;
+  if (!liveCard(a, st) && !(st.recentSnapshot &&
+      isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity))) return null;
+  return validRuler(a, w, st.nowMs, allowWeak);
+}
+
+function isPreliminary(r) {
+  return Boolean(r && r.confidence === "preliminary");
+}
+
+function currentSlot(a, r, weeklyUsed, nowMs) {
+  const s = r.slot;
+  if (!s || !num(s.openedPct) || !num(s.openedLow) || !num(s.openedHigh) || !num(weeklyUsed)) return null;
+  const fives = (a.windows || []).filter(x => x && x.id === r.fiveHourId);
+  if (fives.length !== 1 || fiveHourElapsed(fives[0], nowMs) == null) return null;
+  if (!(s.openedLow <= s.openedPct && s.openedPct <= s.openedHigh && s.openedPct >= 0)) return null;
+  const actual = weeklyUsed - s.openedPct;
+  if (actual < -1 || actual > r.slotHigh + 1) return null;   // contradicts the measured ratio
+  const tight = (s.openedHigh - s.openedLow) <= 0.5 * r.slotPct;
+  return { opened: s.openedPct, openedLow: s.openedLow, openedHigh: s.openedHigh,
+           basis: s.basis, actual: Math.max(0, actual), tight };
+}
+
+function fmtBound(v, prelim) {
+  return prelim ? String(Math.round(v)) : r1(v);
+}
+
+function fmtRowSlots(a, w, rem, st, tr) {
+  if (!num(rem)) return null;
+  const r = weeklyEstimate(a, w, st);
+  if (!r || !(r.slotPct > 0)) return null;
+  const total = 100 / r.slotPct;
+  const slot = liveCard(a, st) && currentSlot(a, r, 100 - rem, st.nowMs);
+  const afterActive = Boolean(slot && slot.tight);
+  const remAfter = afterActive
+    ? Math.max(0, Math.min(rem, (100 - slot.opened) - r.slotPct))
+    : rem;
+  const left = remAfter / r.slotPct;
+  const prelim = isPreliminary(r);
+  const lStr = r1(left), tStr = r1(total);
+  return { text: tr.rowSlots(lStr, tStr, prelim), tip: tr.rowSlotsTip(lStr, tStr, afterActive) };
+}
+
+// Group windows into logical pools (one disclosure per pool) using verified IDs only.
+function accountPools(a, windows) {
+  const pools = [];
+  const used = new Set();
+  if (accountSource(a) === "antigravity") {
+    for (const [id, fId, wId] of AGY_POOLS) {
+      const five = windows.find(w => w && w.id === fId) || null;
+      const week = windows.find(w => w && w.id === wId) || null;
+      if (five || week) {
+        if (five) used.add(five);
+        if (week) used.add(week);
+        const last = week || five;
+        pools.push({ id, label: (week || five).label || id, five, week, anchor: last });
+      }
+    }
+  } else {
+    const fives = windows.filter(w => w && w.durationSeconds === FIVE_HOUR_S);
+    const weeks = windows.filter(w => w && w.durationSeconds === WEEK_S);
+    if (fives.length === 1 && weeks.length === 1) {
+      used.add(fives[0]);
+      used.add(weeks[0]);
+      const idxF = windows.indexOf(fives[0]), idxW = windows.indexOf(weeks[0]);
+      pools.push({ id: "main", label: a.name || "Pool", five: fives[0], week: weeks[0],
+                   anchor: idxW >= idxF ? weeks[0] : fives[0] });
+    }
+  }
+  for (const w of windows) {
+    if (!w || used.has(w)) continue;
+    if (w.durationSeconds === FIVE_HOUR_S) {
+      pools.push({ id: w.id || "5h", label: w.label || w.id || "5h", five: w, week: null, anchor: w });
+    } else if (w.durationSeconds === WEEK_S) {
+      pools.push({ id: w.id || "wk", label: w.label || w.id || "Weekly", five: null, week: w, anchor: w });
+    }
+  }
+  return pools;
+}
+
+// Activity-only bar overlays (marks only; details live inside the per-pool disclosure).
+function activityMeter(bar, a, w, remaining, st, tone = "", limit = null) {
+  const usageFresh = liveCard(a, st);
+  // A clock marker needs a verified, unexpired window, not a fresh usage reading.
+  const dated = isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity);
+  const e = st.present && (a.status === "available" || a.cached) && dated ? fiveHourElapsed(w, st.nowMs) : null;
+  const r = num(remaining) ? weeklyEstimate(a, w, st) : null;
+  if (!usageFresh && e == null && !r && !limit) return bar;
+  const meter = el("div", "meter");
+  meter.append(bar);
+  const used = num(remaining) ? 100 - remaining : null;
+  if (e != null) {
+    const mark = pos(el("span", "pace"), 100 - e * 100);
+    mark.setAttribute("aria-hidden", "true");
+    meter.append(mark);
+  }
+  if (r) {
+    const prelim = isPreliminary(r);
+    // The weekly scale is independent of the short clock. Only a verified
+    // opening moves the outline or adds a consumed portion.
+    const slot = usageFresh && currentSlot(a, r, used, st.nowMs);
+    const anchor = slot && slot.tight ? 100 - slot.opened : remaining;
+    const drawSlot = anchor > 0;
+    let hasRulerMarks = false;
+    if (r.slotPct >= MIN_CUT_PCT) {
+      const n0 = Math.ceil(-anchor / r.slotPct), n1 = Math.floor((100 - anchor) / r.slotPct);
+      for (let n = n0; n <= n1; n++) {
+        const x = anchor + n * r.slotPct;
+        if (x > 0.5 && x < 99.5 && (drawSlot || n !== 0)) {
+          bar.append(pos(el("i", prelim ? "notch prelim" : "notch"), x));
+          if (!(drawSlot && (n === 0 || n === -1))) {
+            const tick = pos(el("span", prelim ? "cut prelim" : "cut"), x);
+            tick.setAttribute("aria-hidden", "true");
+            meter.append(tick);
+            hasRulerMarks = true;
+          }
+        }
+      }
+    }
+    if (drawSlot) {
+      const right = anchor;
+      const slotLeft = Math.max(0, right - r.slotPct);
+      const slotRemW = Math.max(0, Math.min(remaining, right) - slotLeft);
+      bar.className = "bar has-active-slot";
+      if (slotRemW > 0) {
+        const remCls = tone === "danger" || tone === "warning" ? "slot-rem " + tone : "slot-rem";
+        bar.append(pos(el("i", remCls), slotLeft, slotRemW));
+      }
+      const stripeCls = tone === "danger" || tone === "warning" ? "stripe " + tone : "stripe";
+      if (slot && slot.tight && slot.actual > 0) bar.append(pos(el("i", stripeCls), right - slot.actual, slot.actual));
+      const rail = pos(el("span", prelim ? "slot prelim" : "slot"), right - r.slotPct, r.slotPct);
+      rail.setAttribute("aria-hidden", "true");
+      meter.append(rail);
+      hasRulerMarks = true;
+      const fives = (a.windows || []).filter(x => x && x.id === r.fiveHourId);
+      const slotE = fives.length === 1 ? fiveHourElapsed(fives[0], st.nowMs) : null;
+      if (slotE != null) {
+        const paceX = right - slotE * r.slotPct;
+        if (paceX >= 0 && paceX <= 100) {
+          const sp = pos(el("span", "slot-pace"), paceX);
+          sp.setAttribute("aria-hidden", "true");
+          meter.append(sp);
+        }
+      }
+    }
+    if (hasRulerMarks) meter.className = "meter has-ruler";
+  }
+  return meter;
+}
+
+// Both balances already include current use. Do not subtract the active slot again.
+function weeklyLimit(a, five, week, rem, r, st, tr) {
+  if (!five || five.durationSeconds !== FIVE_HOUR_S || r.status !== "ok" ||
+      r.fiveHourId !== five.id || a.windows.filter(w => w && w.id === five.id).length !== 1) return null;
+  const left = five.remainingPct ?? (num(five.usedPct) ? 100 - five.usedPct : null);
+  if (!num(left) || left <= 0 || left > 100 || !num(rem)) return null;
+  const idle = left === 100 && !five.resetsAt;
+  if (!idle && fiveHourElapsed(five, st.nowMs) == null) return null;
+  const usable = 100 * rem / r.slotPct;
+  if (usable >= left) return null;
+  const end = idle ? st.nowMs + FIVE_HOUR_S * 1000 : Date.parse(five.resetsAt);
+  const early = Date.parse(week.resetsAt) < end;
+  const bound = rate => r1(Math.min(left, 100 * rem / rate));
+  const range = isPreliminary(r) && rem > 0 ? bound(r.slotHigh) + "–" + bound(r.slotLow) + "%" : "";
+  return { usable, label: tr.usable(r1(usable), early), early, range };
+}
+
+// Build per-row disclosure content so each bar shows only its own hidden details.
+function poolDetails(a, pool, st, tr) {
+  const fresh = liveCard(a, st);
+  const estimate = pool.week && weeklyEstimate(a, pool.week, st, true);
+  if (!fresh && !estimate) return { five: null, week: null };
+  const fiveLines = [];
+  const weekLines = [];
+  let prelim = false;
+  let limit = null;
+  if (fresh && pool.five) {
+    const e = fiveHourElapsed(pool.five, st.nowMs);
+    if (e != null) fiveLines.push(tr.elapsed(Math.round(e * 100)));
+  }
+  if (pool.week) {
+    const wRem = pool.week.remainingPct ?? (pool.week.usedPct == null ? null : 100 - pool.week.usedPct);
+    const rem = wRem == null ? null : clamp(wRem);
+    const wUsed = rem == null ? null : 100 - rem;
+    const r = rem != null ? estimate : null;
+    if (r) {
+      if (r.status === "weak") {
+        weekLines.push(tr.rulerStatus("weak"));
+      } else {
+        prelim = isPreliminary(r);
+        // The balance uses the same snapshot as the weekly ruler, even while idle.
+        if (num(wRem) && wRem === rem) {
+          limit = weeklyLimit(a, pool.five, pool.week, rem, r, st, tr);
+          if (limit) fiveLines.push(tr.limitedDetail(limit.early, limit.range));
+        }
+        const lo = fmtBound(r.slotLow, prelim), hi = fmtBound(r.slotHigh, prelim);
+        weekLines.push(prelim ? tr.slotPrelim(r1(r.slotPct), lo, hi) : tr.slotPrecise(r1(r.slotPct), lo, hi));
+        const slot = !fresh ? null : currentSlot(a, r, wUsed, st.nowMs);
+        if (slot && slot.tight) weekLines.push(tr.slotNow(r1(slot.actual), r1(r.slotPct)));
+      }
+    } else if (fresh) {
+      const rawRuler = rulerForWeekly(a, pool.week);
+      if (rawRuler && rawRuler.status) weekLines.push(tr.rulerStatus(rawRuler.status));
+    }
+  }
+  return {
+    five: fiveLines.length ? { lines: fiveLines, prelim: Boolean(limit && prelim), limit } : null,
+    week: weekLines.length ? { lines: weekLines, prelim, limit: null } : null,
+  };
+}
+
+function syncModeButtons() {
+  for (const id of ["modePaseo", "modeActivity"]) {
+    const b = document.getElementById(id);
+    const on = (id === "modeActivity") === (viewMode === "activity");
+    b.className = on ? "btn active" : "btn";
+    if (b.setAttribute) b.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
+const el = (t, c, x) => {
+  const e = document.createElement(t);
+  if (c) e.className = c;
+  if (x != null) e.textContent = x;
+  return e;
+};
+
+const ago = (ms, tr = T) => {
+  const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 1) return tr.justNow;
+  if (m < 60) return tr.minsAgo(m);
+  const h = Math.round(m / 60);
+  if (h < 24) return tr.hrsAgo(h);
+  return tr.daysAgo(Math.round(h / 24));
+};
+
+function accountUpdatedAt(a) {
+  if (!a) return null;
+  if (a.status === "available") return a.successfulAt || a.fetchedAt || null;
+  return a.successfulAt || a.observedAt || null;
+}
+
+function fmtUpdatedTooltip(iso, nowMs, tr) {
+  const ts = Date.parse(iso || "");
+  if (!Number.isFinite(ts)) return null;
+  const t = new Date(ts);
+  const sameDay = t.toDateString() === new Date(nowMs).toDateString();
+  const days = sameDay ? 0 : Math.max(1, Math.floor(Math.abs(nowMs - ts) / 86400000));
+  return tr.absTime(t, days);
+}
+
+function fmtPace(pace, nowMs, tr) {
+  if (!pace) return null;
+  if (pace.kind === "reached") return tr.limitReached;
+  if (pace.kind === "runsOut") {
+    const atMs = Date.parse(pace.at || "");
+    if (!Number.isFinite(atMs)) return null;
+    if (atMs <= nowMs) return tr.mayHaveRunOut;
+    const t = new Date(atMs);
+    const days = Math.floor(Math.round((atMs - nowMs) / 60000) / 1440);
+    return tr.runsOutAt(tr.absTime(t, days));
+  }
+  return null;
+}
+
+function fmtReset(iso, reached, pace, nowMs = Date.now(), stale = false) {
+  const parts = [];
+  let resetPassed = false;
+  if (iso) {
+    const t = new Date(iso);
+    const ms = t - nowMs;
+    if (!isNaN(ms)) {
+      if (ms <= 0) {
+        if (stale) {
+          resetPassed = true;
+          const abs = fmtUpdatedTooltip(iso, nowMs, T);
+          parts.push(abs ? T.resetPassed(abs) : T.resetPassedNoTime);
+        } else {
+          parts.push(T.resetSoon);
+        }
+      } else {
+        const mins = Math.round(ms / 60000);
+        const days = Math.floor(mins / 1440);
+        const hrs = Math.floor((mins % 1440) / 60);
+        const rem = mins % 60;
+        parts.push(T.resetIn(days, hrs, rem));
+        parts.push(T.absTime(t, days));
+      }
+    }
+  }
+  if (!resetPassed) {
+    const paceLabel = fmtPace(pace, nowMs, T);
+    if (paceLabel) {
+      parts.push(paceLabel);
+    } else if (reached) {
+      parts.push(T.limitReached);
+    }
+  }
+  return parts.join(" · ");
+}
+
+function usedPercent(w) {
+  if (w.usedPct != null) return w.usedPct;
+  if (w.remainingPct != null) return 100 - w.remainingPct;
+  return null;
+}
+
+function usagePace(w, forecastAt, nowMs) {
+  if (forecastAt == null) return { kind: "unknown" };
+  const resetMs = Date.parse(w.resetsAt || "");
+  if (resetMs <= nowMs) return { kind: "unknown" };
+  const used = usedPercent(w);
+  if (used != null && used >= 100) return { kind: "reached" };
+  if (w.runsOutAt) {
+    const runsOutMs = Date.parse(w.runsOutAt);
+    if (Number.isFinite(runsOutMs) && (!Number.isFinite(resetMs) || runsOutMs < resetMs)) {
+      return { kind: "runsOut", at: w.runsOutAt };
+    }
+  }
+  const durMs = 1000 * (w.durationSeconds || 0);
+  const refMs = Date.parse(forecastAt);
+  const elapsedMs = refMs - (resetMs - durMs);
+  const minElapsedMs = Math.max(60000, Math.min(0.01 * durMs, 3600000));
+  if (
+    used == null ||
+    !Number.isFinite(used) ||
+    used < 0 ||
+    !Number.isFinite(elapsedMs) ||
+    refMs >= resetMs ||
+    elapsedMs < minElapsedMs
+  ) {
+    return { kind: "unknown" };
+  }
+  const projected = (used / elapsedMs) * durMs;
+  if (projected > 100) {
+    return { kind: "runsOut", at: new Date(refMs + ((100 - used) / used) * elapsedMs).toISOString() };
+  }
+  return { kind: projected >= 90 ? "tight" : "onTrack" };
+}
+
+function windowTone(w) {
+  if (w.tone) return w.tone;
+  const used = usedPercent(w);
+  if (used == null) return "default";
+  if (used > 90) return "danger";
+  if (used >= 70) return "warning";
+  return "default";
+}
+
+function resolveTone(w, forecastAt, nowMs, pace) {
+  const p = pace || usagePace(w, forecastAt, nowMs);
+  if (p.kind === "reached" || p.kind === "runsOut") return "danger";
+  if (p.kind === "tight") return "warning";
+  if (p.kind === "onTrack") return "default";
+  return windowTone(w);
+}
+
+function iconSrc(svg) {
+  if (!svg || !svg.startsWith("<svg")) return null;
+  const colored = svg.replace(/currentColor/g, "#d4d7de");
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(colored);
+}
+
+function orderedAccounts(accounts) {
+  const saved = order;
+  const rank = new Map(saved.map((k, i) => [k, i]));
+  return accounts
+    .map((a, i) => ({ a, i, r: rank.has(a.key || a.source) ? rank.get(a.key || a.source) : 10000 + i }))
+    .sort((x, y) => x.r - y.r)
+    .map(x => x.a);
+}
+
+function moveCard(idx, delta) {
+  if (!lastDoc) return;
+  const list = orderedAccounts(lastDoc.accounts);
+  const next = idx + delta;
+  if (next < 0 || next >= list.length) return;
+  const keys = list.map(a => a.key || a.source);
+  [keys[idx], keys[next]] = [keys[next], keys[idx]];
+  order = keys;
+  preferences();
+  render(lastDoc);
+}
+
+function render(doc) {
+  lastDoc = doc;
+  const now = Date.now();
+  const pushTs = Date.parse(doc.generatedAt);
+  const pushAge = Number.isFinite(pushTs) ? now - pushTs : NaN;
+  const meta = document.getElementById("meta");
+  meta.textContent = Number.isFinite(pushAge) ? T.updated(ago(pushAge)) : T.loadErr;
+  meta.className = pushAge > STALE_MIN * 60000 ? "stale" : "";
+  if (pushAge > STALE_MIN * 60000) meta.textContent += T.stale;
+
+  const app = document.getElementById("app");
+  app.replaceChildren();
+  const list = orderedAccounts(doc.accounts || []);
+  const activityOn = viewMode === "activity";
+  app.classList.toggle("meter-view", activityOn);
+  const actSt = activityState(doc, now);
+  syncModeButtons();
+  if (activityOn && !actSt.present) meta.textContent += " · " + T.activityMissing;
+
+  list.forEach((a, idx) => {
+    const staleCard = a.status !== "available" || Boolean(a.cached);
+    const windows = displayWindows(a);
+    const balances = a.balances || [];
+    const details = a.details || [];
+    const hasBody = windows.length > 0 || balances.length > 0 || details.length > 0;
+    const card = el("div", staleCard && hasBody ? "card stale-card" : "card");
+    const head = el("div", "card-head");
+    const title = el("div", "card-title");
+    const src = iconSrc(a.icon);
+    if (src) {
+      const img = el("img", "icon");
+      img.src = src;
+      img.alt = "";
+      title.append(img);
+    }
+    title.append(el("span", "name", a.name));
+    if (a.plan) title.append(el("span", "plan", a.plan));
+    const controls = el("div", "reorder");
+    const up = el("button", "move", "↑");
+    up.type = "button";
+    up.disabled = idx === 0;
+    up.onclick = () => moveCard(idx, -1);
+    const dn = el("button", "move", "↓");
+    dn.type = "button";
+    dn.disabled = idx === list.length - 1;
+    dn.onclick = () => moveCard(idx, 1);
+    controls.append(up, dn);
+
+    const updatedAt = accountUpdatedAt(a);
+    const updatedMs = Date.parse(updatedAt || "");
+    if (Number.isFinite(updatedMs)) {
+      const updated = el("span", "card-updated", ago(now - updatedMs));
+      const abs = fmtUpdatedTooltip(updatedAt, now, T);
+      if (abs) updated.title = T.updated(abs);
+      head.append(title, updated, controls);
+    } else {
+      head.append(title, controls);
+    }
+    card.append(head);
+
+    if (a.status !== "available") {
+      card.append(el("div", hasBody ? "note stale-note" : "note", T.unavail(a.problem)));
+    }
+
+    const body = staleCard && hasBody ? el("div", "stale-body") : card;
+    const allowActivity = activityOn && (a.status === "available" || Boolean(a.cached));
+    const forecastAt = a.observedAt || a.successfulAt || a.fetchedAt || null;
+    const rowDetails = new Map();
+    if (allowActivity) {
+      for (const pool of accountPools(a, windows)) {
+        const details = poolDetails(a, pool, actSt, T);
+        if (pool.five && details.five) rowDetails.set(pool.five, { pool, detail: details.five });
+        if (pool.week && details.week) rowDetails.set(pool.week, { pool, detail: details.week });
+      }
+    }
+    for (const w of windows) {
+      const remaining = w.remainingPct ?? (w.usedPct == null ? null : 100 - w.usedPct);
+      const rem = remaining == null ? null : Math.max(0, Math.min(100, remaining));
+      const resetMs = w.resetsAt ? Date.parse(w.resetsAt) : NaN;
+      const resetPassed = staleCard && Number.isFinite(resetMs) && resetMs <= now;
+      const row = el("div", resetPassed ? "row reset-passed" : "row");
+      if (w.id && row.setAttribute) row.setAttribute("data-window-id", w.id);
+      const top = el("div", "row-top");
+      const left = el("span", "row-left");
+      left.append(el("span", "row-label", w.label || w.id));
+      const slotSummary = allowActivity ? fmtRowSlots(a, w, rem, actSt, T) : null;
+      if (slotSummary) {
+        const rs = el("span", "row-slots", slotSummary.text);
+        rs.title = slotSummary.tip;
+        left.append(rs);
+      }
+      top.append(left);
+      const anchored = allowActivity ? rowDetails.get(w) : null;
+      const limit = anchored && anchored.detail.limit;
+      const content = anchored ? el("div", "pool-hit") : row;
+      const reported = rem == null ? "—" : T.pctLeft(Math.round(rem));
+      const pct = el("span", "row-pct", limit ? null : reported);
+      if (limit) {
+        top.classList.add("with-usable");
+        pct.append(el("span", "reported", reported), el("span", "usable", " (≈" + r1(limit.usable) + "%)"));
+      }
+      top.append(pct);
+      content.append(top);
+
+      const bar = el("div", "bar");
+      const pace = usagePace(w, forecastAt, now);
+      let tone = "";
+      if (rem != null) {
+        tone = staleCard ? "" : resolveTone(w, forecastAt, now, pace);
+        const fill = el("i", tone === "danger" || tone === "warning" ? tone : "");
+        fill.style.width = rem + "%";
+        bar.append(fill);
+        if (limit) {
+          // The right edge retreats as usage grows, just like the weekly slot.
+          bar.className = "bar limited has-active-slot";
+          if (limit.usable > 0) {
+            const active = el("i", fill.className ? "slot-rem " + fill.className : "slot-rem");
+            bar.append(pos(active, rem - limit.usable, limit.usable));
+          }
+        }
+      }
+
+      content.append(allowActivity ? activityMeter(bar, a, w, rem, actSt, tone, limit) : bar);
+      const subText = fmtReset(w.resetsAt, rem === 0, pace, now, staleCard);
+      if (subText) content.append(el("div", "sub", subText));
+      if (anchored) {
+        row.classList.add("has-pool-popup");
+        const { pool, detail } = anchored;
+        const detailId = "act-detail-" + idx + "-" + windows.indexOf(w);
+        content.setAttribute("role", "button");
+        content.tabIndex = 0;
+        content.setAttribute("aria-controls", detailId);
+        content.setAttribute("aria-label", T.detailToggleLabel(w.label || pool.label, detail.prelim) +
+          (limit ? ", " + reported + ", " + limit.label : ""));
+        const popup = el("div", "act-detail");
+        popup.id = detailId;
+        for (const line of detail.lines) popup.append(el("div", "act-detail-line", line));
+        function reveal(open) {
+          content.setAttribute("aria-expanded", open ? "true" : "false");
+          popup.hidden = !open;
+        }
+        function toggle() {
+          const wasOpen = !popup.hidden;
+          closePoolPopups();
+          if (!wasOpen) { openPools.add(detailId); reveal(true); }
+        }
+        reveal(openPools.has(detailId));
+        content.onclick = toggle;
+        content.onkeydown = (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); }
+        };
+        row.append(content, popup);
+      }
+      body.append(row);
+    }
+
+    for (const b of balances) {
+      const kv = el("div", "kv");
+      kv.append(el("span", "", b.label));
+      kv.append(el("span", "", T.balLeft(b.remaining)));
+      body.append(kv);
+    }
+
+    for (const d of details) {
+      const kv = el("div", "kv");
+      kv.append(el("span", "", d.label));
+      kv.append(el("span", "", d.value));
+      body.append(kv);
+    }
+
+    if (body !== card) card.append(body);
+    app.append(card);
+  });
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(snapMeters);
+}
+
+window.addEventListener("message", ({data}) => {
+  if (data?.type !== "poolside") return;
+  if (data.preferences) {
+    viewMode = data.preferences.mode;
+    order = data.preferences.order;
+  }
+  if (data.doc) render(data.doc);
+  if (data.failed) document.getElementById("meta").textContent = T.loadErr;
+});
+window.parent.postMessage("ready", "*");
+
+for (const id of ["modePaseo", "modeActivity"]) {
+  document.getElementById(id).onclick = () => {
+    viewMode = id === "modeActivity" ? "activity" : "paseo";
+    preferences();
+    if (lastDoc) render(lastDoc); else syncModeButtons();
+  };
+}
+syncModeButtons();
+
+document.getElementById("editBtn").onclick = () => {
+  const on = document.body.classList.toggle("editing");
+  const btn = document.getElementById("editBtn");
+  btn.textContent = on ? T.done : T.order;
+  requestAnimationFrame(snapMeters);
+  btn.classList.toggle("active", on);
+};
+
+if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("resize", snapMeters);
+if (typeof window !== "undefined" && window.matchMedia) {
+  function watchDensity() {
+    const query = window.matchMedia("(resolution: " + window.devicePixelRatio + "dppx)");
+    query.addEventListener("change", () => {
+      snapMeters();
+      watchDensity();
+    }, { once: true });
+  }
+  watchDensity();
+}
+</script>`;

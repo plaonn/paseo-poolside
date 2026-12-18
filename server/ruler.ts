@@ -178,6 +178,8 @@ export function estimate(h: History, p: Point): Scale | null {
     p.w - opening <= 100 * hi + 1
   ) {
     result.anchor = 100 - opening;
+    result.openLow = lower;
+    result.openHigh = upper;
     result.shortReset = p.fr;
   }
   return result;

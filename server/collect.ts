@@ -3,23 +3,52 @@ import { z } from "zod";
 import { FIVE, WEEK, fresh, type ViewData, type Meter } from "../shared/report";
 import { estimate, record, prune, type History } from "./ruler";
 
+const order = new Map([
+  ["claude", 0],
+  ["codex", 1],
+  ["antigravity", 2],
+]);
+const safePlans =
+  /^(free|pro|plus|team|business|enterprise|max|ultra|individual|go|edu|premium|standard)( [0-9]+x)?$/i;
+function icon(raw: unknown) {
+  if (typeof raw !== "string") return;
+  const svg = raw.trim();
+  if (
+    svg.length <= 8192 &&
+    svg.startsWith("<svg") &&
+    !/<(script|foreignObject)|on[a-z]+\s*=|href\s*=|url\s*\(|@import/i.test(svg)
+  )
+    return svg;
+}
 const windowSchema = z.object({
   id: z.string().min(1),
   label: z.string().optional(),
   durationSeconds: z.number().positive().nullish(),
   usedPct: z.number().min(0).max(100).nullish(),
   remainingPct: z.number().min(0).max(100).nullish(),
+  tone: z.enum(["default", "ok", "warning", "danger"]).nullish(),
+  runsOutAt: z.string().nullish(),
   resetsAt: z.string().nullish(),
 });
 const entry = z.object({
   id: z.string().min(1),
   sourceId: z.string().min(1),
+  icon: z.unknown().optional(),
   sourceLabel: z.string().optional(),
   successfulAt: z.string().nullish(),
   defaultEnabled: z.boolean().optional(),
   refreshDeferred: z.unknown().optional(),
   report: z.object({
     status: z.string(),
+    problem: z.object({ kind: z.string() }).nullish(),
+    balances: z
+      .array(z.object({ label: z.string(), remaining: z.number().nullish() }))
+      .nullish()
+      .catch([]),
+    details: z
+      .array(z.object({ label: z.string(), value: z.string() }))
+      .nullish()
+      .catch([]),
     planLabel: z.string().nullish(),
     observedAt: z.string().nullish(),
     windows: z.array(windowSchema).optional(),
@@ -35,7 +64,7 @@ function date(v?: string | null) {
   return Number.isFinite(ms) ? ms : null;
 }
 function name(value: string | undefined, fallback: string) {
-  return value && /^[\p{L}\p{N} .()_+–-]{1,48}$/u.test(value)
+  return value && /^[\p{L}\p{N} .()_+·–-]{1,48}$/u.test(value)
     ? value
     : fallback;
 }
@@ -81,6 +110,14 @@ export function collect(raw: unknown, state: Store, now: number): ViewData {
     prune(h, now);
     if (now - h.last > 14 * 86400000) delete state[key];
   }
+  // Same default card order as the dashboard sanitizer. Never expose the report ID.
+  entries.sort((a, b) => {
+    if (!a.success || !b.success) return Number(b.success) - Number(a.success);
+    return (
+      (order.get(a.data.sourceId) ?? 99) - (order.get(b.data.sourceId) ?? 99) ||
+      (a.data.id < b.data.id ? -1 : a.data.id > b.data.id ? 1 : 0)
+    );
+  });
   for (const parsed of entries) {
     if (!parsed.success) {
       cards.push({
@@ -104,7 +141,15 @@ export function collect(raw: unknown, state: Store, now: number): ViewData {
     const observed = date(r.observedAt ?? e.successfulAt);
     const windows = status === "available" ? (r.windows ?? []) : [];
     const meters: Meter[] = windows.map((w, i) => ({
+      id:
+        e.sourceId === "antigravity" &&
+        verified.get(e.sourceId)?.flat().includes(w.id)
+          ? w.id
+          : "window-" + i,
       label: name(w.label, "Window " + (i + 1)),
+      remaining: w.remainingPct ?? null,
+      runsOut: date(w.runsOutAt),
+      tone: w.tone ?? undefined,
       used: w.usedPct ?? (w.remainingPct == null ? null : 100 - w.remainingPct),
       seconds: w.durationSeconds ?? null,
       reset: date(w.resetsAt),
@@ -112,11 +157,34 @@ export function collect(raw: unknown, state: Store, now: number): ViewData {
       count: 0,
     }));
     const title = name(e.sourceLabel, "Source");
-    cards.push({ title, status, observed, meters });
+    cards.push({
+      title,
+      status,
+      observed,
+      meters,
+      source: order.has(e.sourceId)
+        ? e.sourceId
+        : "source-" + hash(e.sourceId).slice(0, 16),
+      successful: date(e.successfulAt),
+      icon: icon(e.icon),
+      plan:
+        r.planLabel && safePlans.test(r.planLabel) ? r.planLabel : undefined,
+      problem: r.problem?.kind.match(/^[a-z_]{1,36}$/)?.[0],
+      balances: r.balances?.flatMap((b) =>
+        typeof b.remaining === "number"
+          ? [{ label: name(b.label, "Balance"), remaining: b.remaining }]
+          : [],
+      ),
+      details: r.details
+        ?.filter((d) => /^[0-9., %$+–-]{1,32}$/.test(d.value))
+        .map((d) => ({ label: name(d.label, ""), value: d.value }))
+        .filter((d) => d.label),
+    });
     if (observed === null || !fresh(observed, now)) continue;
     for (const [a, b] of pairs(e.sourceId, windows)) {
       const short = meters[windows.indexOf(a)],
         long = meters[windows.indexOf(b)];
+      long.paired = short.id;
       const { used: f, reset: fr } = short,
         { used: w, reset: wr } = long;
       if (

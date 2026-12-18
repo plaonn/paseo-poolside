@@ -5,19 +5,29 @@ import type {
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { Panel } from "./client/panel";
 
-function Row({ openPopover }: PluginSidebarItemProps) {
+function Row({ openScreen, currentScreen }: PluginSidebarItemProps) {
   return (
     <SidebarRow
       icon="ChartNoAxesColumn"
       label="Poolside"
-      onPress={() => openPopover(Panel)}
+      active={currentScreen?.screenId === "usage"}
+      onPress={() => openScreen({ screenId: "usage" })}
     />
   );
 }
 export default function contribute(client: PluginClientContext) {
-  return client.addSidebarFooterItem({
+  const screen = client.addScreen({
+    id: "usage",
+    title: "Poolside",
+    Component: Panel,
+  });
+  const item = client.addSidebarFooterItem({
     id: "poolside",
     title: "Poolside",
     Component: Row,
   });
+  return () => {
+    item();
+    screen();
+  };
 }

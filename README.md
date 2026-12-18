@@ -15,10 +15,12 @@ Allow Poolside in the app. Open **Poolside** in the sidebar footer, or **More â†
 
 ## Read the meters
 
-- The fill shows the percentage remaining. The purple marker tracks time remaining in the current five-hour window. A fill ending before the marker means usage is ahead of an even pace.
+The sidebar opens the dashboard in a full Paseo screen. The Activity tab shows quota rulers without agent activity. Select a five-hour or weekly row to see its details. Paseo switches to the plain bars. Order changes and tab selection are kept per host in the current client session. The isolated HTML frame has no network or persistent browser storage.
+
+- The fill shows the percentage remaining. The vertical marker tracks time remaining in the current five-hour window. A fill ending before the marker means usage is ahead of an even pace.
 - Weekly cuts estimate how much of the week one full five-hour allowance consumes. The outlined interval is aligned to the estimated opening when uncertainty permits. Otherwise it starts at the remaining balance.
 - One sample gives a baseline. The scale needs movement in both windows. Weak estimates have no cuts. Preliminary estimates have wider uncertainty. Even a precise estimate is a measurement, not a provider guarantee.
-- Empty lists, unfetched reports, missing percentages and expired windows do not imply zero usage. Readings older than 20 minutes lose their live overlays. A failed host read marks previous readings as unavailable.
+- Empty lists, unfetched reports, missing percentages and expired windows do not imply zero usage. Readings older than 20 minutes lose their live overlays. A failed host read shows a load error.
 
 ## Collection and privacy
 
@@ -28,7 +30,7 @@ The legacy public SDK list omits report IDs, per-report success times and unfetc
 
 Only a newer provider observation (or successful fetch timestamp if observation time is absent) advances paired history. Changing reset times split measurements. Saturated endpoints and discontinuities do not become consumption deltas. Different reports, plans and window IDs have separate histories.
 
-History lives in `plugin-data/poolside/history-v1.json` under the host's Paseo home. The file contains hashed keys, numerical segment endpoints, flags and sample counts. It retains up to 80 segments per pair and prunes segments older than 14 days on successful reads. Counts are cumulative while a pair is retained. Treat usage timing as private. The app receives source and window labels and meter data. Account fields, plan names, report IDs, raw errors and CLI output are excluded from the view. Poolside has no external upload endpoint.
+History lives in `plugin-data/poolside/history-v1.json` under the host's Paseo home. The file contains hashed keys, numerical segment endpoints, flags and sample counts. It retains up to 80 segments per pair and prunes segments older than 14 days on successful reads. Counts are cumulative while a pair is retained. Treat usage timing as private. The app receives source and window labels, filtered icons, recognized plan tiers, numeric balances and meter data. Account fields, report IDs, raw errors and CLI output are excluded from the view. Poolside has no external upload endpoint.
 
 ## Remove
 

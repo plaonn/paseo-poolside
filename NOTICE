@@ -6,5 +6,5 @@ Distributed under the MIT License reproduced in LICENSE.
 
 server/collect.ts and server/ruler.ts adapt the window matching, segment
 tracking, rounding bounds, ratio estimation and opening calculation from
-collector/collect.py. client/geometry.ts and client/panel.tsx adapt the
-remaining meters, clock markers and weekly ruler from server/index.html.
+collector/collect.py. client/dashboard.ts adapts the HTML, CSS and JavaScript from
+server/index.html. client/project.ts translates the host data for that view.

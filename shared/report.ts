@@ -6,11 +6,18 @@ export const scale = z.object({
   low: z.number(),
   high: z.number(),
   quality: z.enum(["weak", "preliminary", "precise"]),
+  openLow: z.number().optional(),
+  openHigh: z.number().optional(),
   anchor: z.number().nullable(),
   shortReset: z.number().nullable(),
 });
 export type Scale = z.infer<typeof scale>;
 const meter = z.object({
+  id: z.string(),
+  paired: z.string().optional(),
+  remaining: z.number().nullable(),
+  runsOut: z.number().nullable(),
+  tone: z.string().optional(),
   label: z.string(),
   seconds: z.number().nullable(),
   reset: z.number().nullable(),
@@ -26,6 +33,17 @@ const view = z.object({
   cards: z.array(
     z.object({
       title: z.string(),
+      source: z.string().optional(),
+      plan: z.string().optional(),
+      icon: z.string().optional(),
+      successful: z.number().nullable().optional(),
+      problem: z.string().optional(),
+      balances: z
+        .array(z.object({ label: z.string(), remaining: z.number() }))
+        .optional(),
+      details: z
+        .array(z.object({ label: z.string(), value: z.string() }))
+        .optional(),
       status: z.enum(["available", "pending", "unavailable"]),
       observed: z.number().nullable(),
       meters: z.array(meter),
