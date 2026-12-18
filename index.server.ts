@@ -1,9 +1,10 @@
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
+import { openOrder } from "./server/order";
 import { openHistory } from "./server/storage";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { collect } from "./server/collect";
-import { readView, type ViewData } from "./shared/report";
+import { readView, saveOrder, type ViewData } from "./shared/report";
 
 export default function contribute(server: PluginServerContext) {
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
@@ -39,7 +40,11 @@ export default function contribute(server: PluginServerContext) {
       busy = false;
     }
   }
-  server.handle(readView, () => view);
+  const order = openOrder(dir);
+  server.handle(readView, () => ({ ...view, order: order.get() }));
+  server.handle(saveOrder, ({ keys }) => ({
+    saved: order.save(keys, view.cards),
+  }));
   void sample();
   const timer = setInterval(() => void sample(), 60000);
   return () => {

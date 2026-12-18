@@ -26,13 +26,25 @@ const meter = z.object({
   count: z.number(),
 });
 export type Meter = z.infer<typeof meter>;
+const cardKey = z.string().regex(/^[a-f0-9]{64}$/);
+export const orderSchema = z
+  .array(cardKey)
+  .max(1024)
+  .refine((ids) => new Set(ids).size === ids.length);
+export const saveOrder = defineRpc({
+  name: "poolside.order",
+  input: z.object({ keys: orderSchema }),
+  output: z.object({ saved: z.boolean() }),
+});
 const view = z.object({
+  order: orderSchema.optional(),
   checked: z.number().nullable(),
   failed: z.boolean(),
   storageError: z.boolean(),
   cards: z.array(
     z.object({
       title: z.string(),
+      orderId: cardKey.optional(),
       source: z.string().optional(),
       plan: z.string().optional(),
       icon: z.string().optional(),

@@ -159,6 +159,7 @@ export function collect(raw: unknown, state: Store, now: number): ViewData {
     const title = name(e.sourceLabel, "Source");
     cards.push({
       title,
+      orderId: hash("card", e.sourceId, e.id),
       status,
       observed,
       meters,

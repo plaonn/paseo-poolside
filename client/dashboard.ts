@@ -35,19 +35,6 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   h1 { font-size: 22px; font-weight: 700; margin: 0 0 4px; letter-spacing: -0.02em; }
   #meta { color: var(--dim); font-size: 12.5px; }
   #meta.stale { color: var(--warning); }
-  .actions { display: flex; gap: 6px; padding-top: 2px; }
-  .btn {
-    background: var(--card);
-    color: var(--dim);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 5px 10px;
-    font-size: 12.5px;
-    cursor: pointer;
-    line-height: 1.3;
-  }
-  .btn:hover { color: var(--fg); border-color: #3d4048; }
-  .btn.active { color: var(--fg); background: var(--pill); border-color: #4a4e57; }
   .card {
     background: var(--card);
     border: 1px solid var(--border);
@@ -87,21 +74,19 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
     white-space: nowrap;
     flex: 0 0 auto;
   }
-  body.editing .card-updated { display: none; }
-  .reorder { display: none; gap: 4px; }
-  body.editing .reorder { display: flex; }
-  .move {
-    background: var(--pill);
-    color: var(--fg);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    width: 28px;
-    height: 26px;
-    font-size: 13px;
-    cursor: pointer;
-    padding: 0;
+  .card-updated { margin-left: auto; }
+  .grip {
+    touch-action: none; user-select: none; cursor: grab;
+    width: 34px; height: 32px; margin: -5px -7px -5px 0;
+    background: transparent; border: 0; padding: 0; color: var(--dim);
+    font-size: 20px; flex: none;
   }
-  .move:disabled { opacity: 0.3; cursor: default; }
+  .grip:disabled { visibility: hidden; }
+  .grip:hover, .grip:focus-visible { color: var(--fg); }
+  .dragging { opacity: .55; }
+  .dragging .grip { cursor: grabbing; }
+  .insert-before { box-shadow: 0 -2px var(--fg); }
+  .insert-after { box-shadow: 0 2px var(--fg); }
   .row { margin: 13px 0; }
   .row:last-child { margin-bottom: 0; }
   .row-top {
@@ -149,9 +134,6 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   .stale-body .kv:first-child { margin-top: 0; }
   .stale-body .bar i { background: var(--dim); }
   .stale-body .row.reset-passed { opacity: 0.78; }
-  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-  .seg .btn { border: 0; border-radius: 0; }
-  .seg .btn + .btn { border-left: 1px solid var(--border); }
   .meter { position: relative; display: block; transform-origin: top left; }
   .meter.has-ruler { padding-bottom: 6px; }
   .meter .bar { position: relative; z-index: 1; }
@@ -219,7 +201,6 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   }
   @media (max-width: 420px) {
     header { flex-wrap: wrap; }
-    .actions { width: 100%; justify-content: flex-end; }
     .card { padding: 14px 14px; }
     .card-head { flex-wrap: wrap; }
     .card-title { flex-wrap: wrap; }
@@ -229,13 +210,6 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   <div>
     <h1 id="title">Paseo Usage</h1>
     <div id="meta">Loading…</div>
-  </div>
-  <div class="actions">
-    <div class="seg" role="group" id="modeSeg">
-      <button id="modePaseo" class="btn" type="button" data-mode="paseo">Paseo</button>
-      <button id="modeActivity" class="btn" type="button" data-mode="activity">Activity</button>
-    </div>
-    <button id="editBtn" class="btn" type="button">Order</button>
   </div>
 </header>
 <div id="app"></div>
@@ -271,8 +245,6 @@ const T = IS_KO ? {
   title: "Paseo 사용량",
   loading: "불러오는 중…",
   loadErr: "데이터를 불러오지 못함",
-  order: "순서",
-  modeActivity: "활동",
   elapsed: e => "5시간 중 " + e + "% 경과",
   slotPrecise: (s, lo, hi) => "5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
   slotPrelim: (s, lo, hi) => "초기 추정 · 5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
@@ -292,7 +264,6 @@ const T = IS_KO ? {
   }[s] || "주간 눈금 없음 · 아직 측정되지 않음"),
   detailToggleLabel: (name, prelim) => name + " 활동 상세" + (prelim ? " (초기 추정)" : ""),
   activityMissing: "활동 데이터 없음",
-  done: "완료",
   updated: x => "마지막 갱신 " + x,
   stale: " · 수집기 업데이트가 멈춘 것 같아요",
   justNow: "방금",
@@ -327,8 +298,6 @@ const T = IS_KO ? {
   title: "Paseo Usage",
   loading: "Loading…",
   loadErr: "Failed to load usage data",
-  order: "Order",
-  modeActivity: "Activity",
   elapsed: e => e + "% of 5h elapsed",
   slotPrecise: (s, lo, hi) => "1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
   slotPrelim: (s, lo, hi) => "Preliminary · 1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
@@ -348,7 +317,6 @@ const T = IS_KO ? {
   }[s] || "Weekly ruler: not yet measured"),
   detailToggleLabel: (name, prelim) => name + " activity details" + (prelim ? " (preliminary estimate)" : ""),
   activityMissing: "Activity data unavailable",
-  done: "Done",
   updated: x => "Updated " + x,
   stale: " · Collector updates may have stopped",
   justNow: "just now",
@@ -382,15 +350,6 @@ document.documentElement.lang = T.lang;
 document.title = T.title;
 document.getElementById("title").textContent = T.title;
 document.getElementById("meta").textContent = T.loading;
-document.getElementById("editBtn").textContent = T.order;
-document.getElementById("modeActivity").textContent = T.modeActivity;
-
-let viewMode = "activity";
-let order = [];
-function preferences() {
-  window.parent.postMessage({ mode: viewMode, order }, "*");
-}
-
 function isFresh(iso, nowMs, maxAgeMs) {
   const ts = Date.parse(iso || "");
   if (!Number.isFinite(ts)) return false;
@@ -761,15 +720,6 @@ function poolDetails(a, pool, st, tr) {
   };
 }
 
-function syncModeButtons() {
-  for (const id of ["modePaseo", "modeActivity"]) {
-    const b = document.getElementById(id);
-    const on = (id === "modeActivity") === (viewMode === "activity");
-    b.className = on ? "btn active" : "btn";
-    if (b.setAttribute) b.setAttribute("aria-pressed", on ? "true" : "false");
-  }
-}
-
 const el = (t, c, x) => {
   const e = document.createElement(t);
   if (c) e.className = c;
@@ -913,25 +863,72 @@ function iconSrc(svg) {
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(colored);
 }
 
-function orderedAccounts(accounts) {
-  const saved = order;
-  const rank = new Map(saved.map((k, i) => [k, i]));
-  return accounts
-    .map((a, i) => ({ a, i, r: rank.has(a.key || a.source) ? rank.get(a.key || a.source) : 10000 + i }))
-    .sort((x, y) => x.r - y.r)
-    .map(x => x.a);
+let dragging = false;
+function relocate(from, to) {
+  const list = lastDoc.accounts;
+  if (from === to || to < 0 || to >= list.length) return;
+  closePoolPopups();
+  list.splice(to, 0, list.splice(from, 1)[0]);
+  window.parent.postMessage({ order: list.map(a => a.orderId) }, "*");
+  render(lastDoc);
 }
 
-function moveCard(idx, delta) {
-  if (!lastDoc) return;
-  const list = orderedAccounts(lastDoc.accounts);
-  const next = idx + delta;
-  if (next < 0 || next >= list.length) return;
-  const keys = list.map(a => a.key || a.source);
-  [keys[idx], keys[next]] = [keys[next], keys[idx]];
-  order = keys;
-  preferences();
-  render(lastDoc);
+function handle(index, name, enabled) {
+  const grip = el("button", "grip", "⠿");
+  grip.type = "button";
+  grip.disabled = !enabled;
+  grip.setAttribute("aria-label", (IS_KO ? "순서 변경 " : "Reorder ") + name);
+  grip.onkeydown = ev => {
+    if (dragging || !["ArrowUp", "ArrowDown"].includes(ev.key)) return;
+    ev.preventDefault();
+    const to = index + (ev.key === "ArrowUp" ? -1 : 1);
+    relocate(index, to);
+    document.querySelectorAll(".grip")[to]?.focus();
+  };
+  grip.onpointerdown = start => {
+    if (dragging || start.button !== 0 || !start.isPrimary) return;
+    grip.setPointerCapture(start.pointerId);
+    dragging = true;
+    const cards = Array.from(document.querySelectorAll("#app > .card"));
+    let y = start.clientY, to = index, frame;
+    function locate() {
+      to = cards.filter((card, i) => {
+        const rect = card.getBoundingClientRect();
+        return i !== index && y > rect.top + rect.height / 2;
+      }).length;
+      cards.forEach((card, i) => {
+        card.classList.toggle("insert-before", i === to && to < index);
+        card.classList.toggle("insert-after", i === to && to > index);
+      });
+    }
+    function scroll() {
+      const direction = y < 44 ? -1 : y > window.innerHeight - 44 ? 1 : 0;
+      if (direction) {
+        window.scrollBy(0, 8 * direction);
+        locate();
+      }
+      frame = requestAnimationFrame(scroll);
+    }
+    grip.onpointermove = ev => {
+      if (ev.pointerId !== start.pointerId) return;
+      y = ev.clientY;
+      if (frame === undefined) {
+        if (Math.abs(y - start.clientY) < 5) return;
+        cards[index].classList.add("dragging");
+        frame = requestAnimationFrame(scroll);
+      }
+      locate();
+    };
+    grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = ev => {
+      if (ev.pointerId !== start.pointerId) return;
+      dragging = false;
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      grip.onpointermove = grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = null;
+      cards.forEach(card => card.classList.remove("dragging", "insert-before", "insert-after"));
+      if (ev.type === "pointerup") relocate(index, to);
+    };
+  };
+  return grip;
 }
 
 function render(doc) {
@@ -946,12 +943,11 @@ function render(doc) {
 
   const app = document.getElementById("app");
   app.replaceChildren();
-  const list = orderedAccounts(doc.accounts || []);
-  const activityOn = viewMode === "activity";
-  app.classList.toggle("meter-view", activityOn);
+  const list = doc.accounts || [];
+  const movable = list.length > 1 && list.every(a => a.orderId);
+  app.classList.add("meter-view");
   const actSt = activityState(doc, now);
-  syncModeButtons();
-  if (activityOn && !actSt.present) meta.textContent += " · " + T.activityMissing;
+  if (!actSt.present) meta.textContent += " · " + T.activityMissing;
 
   list.forEach((a, idx) => {
     const staleCard = a.status !== "available" || Boolean(a.cached);
@@ -971,17 +967,7 @@ function render(doc) {
     }
     title.append(el("span", "name", a.name));
     if (a.plan) title.append(el("span", "plan", a.plan));
-    const controls = el("div", "reorder");
-    const up = el("button", "move", "↑");
-    up.type = "button";
-    up.disabled = idx === 0;
-    up.onclick = () => moveCard(idx, -1);
-    const dn = el("button", "move", "↓");
-    dn.type = "button";
-    dn.disabled = idx === list.length - 1;
-    dn.onclick = () => moveCard(idx, 1);
-    controls.append(up, dn);
-
+    const controls = handle(idx, a.name, movable);
     const updatedAt = accountUpdatedAt(a);
     const updatedMs = Date.parse(updatedAt || "");
     if (Number.isFinite(updatedMs)) {
@@ -999,7 +985,7 @@ function render(doc) {
     }
 
     const body = staleCard && hasBody ? el("div", "stale-body") : card;
-    const allowActivity = activityOn && (a.status === "available" || Boolean(a.cached));
+    const allowActivity = a.status === "available" || Boolean(a.cached);
     const forecastAt = a.observedAt || a.successfulAt || a.fetchedAt || null;
     const rowDetails = new Map();
     if (allowActivity) {
@@ -1062,7 +1048,7 @@ function render(doc) {
       if (anchored) {
         row.classList.add("has-pool-popup");
         const { pool, detail } = anchored;
-        const detailId = "act-detail-" + idx + "-" + windows.indexOf(w);
+        const detailId = "act-detail-" + (a.orderId || idx) + "-" + windows.indexOf(w);
         content.setAttribute("role", "button");
         content.tabIndex = 0;
         content.setAttribute("aria-controls", detailId);
@@ -1112,31 +1098,15 @@ function render(doc) {
 
 window.addEventListener("message", ({data}) => {
   if (data?.type !== "poolside") return;
-  if (data.preferences) {
-    viewMode = data.preferences.mode;
-    order = data.preferences.order;
+  if (data.orderError) {
+    document.getElementById("meta").textContent = IS_KO ? "순서를 저장하지 못함" : "Could not save order";
+    return;
   }
+  if (dragging) return;
   if (data.doc) render(data.doc);
   if (data.failed) document.getElementById("meta").textContent = T.loadErr;
 });
 window.parent.postMessage("ready", "*");
-
-for (const id of ["modePaseo", "modeActivity"]) {
-  document.getElementById(id).onclick = () => {
-    viewMode = id === "modeActivity" ? "activity" : "paseo";
-    preferences();
-    if (lastDoc) render(lastDoc); else syncModeButtons();
-  };
-}
-syncModeButtons();
-
-document.getElementById("editBtn").onclick = () => {
-  const on = document.body.classList.toggle("editing");
-  const btn = document.getElementById("editBtn");
-  btn.textContent = on ? T.done : T.order;
-  requestAnimationFrame(snapMeters);
-  btn.classList.toggle("active", on);
-};
 
 if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("resize", snapMeters);
 if (typeof window !== "undefined" && window.matchMedia) {

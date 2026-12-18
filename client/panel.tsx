@@ -1,31 +1,31 @@
 import { useEffect, useRef, useState } from "react";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
-import { readView } from "../shared/report";
+import { readView, saveOrder, orderSchema } from "../shared/report";
 import { dashboard } from "./dashboard";
 import { project } from "./project";
 
-type Preferences = { mode: "paseo" | "activity"; order: string[] };
-// HtmlFrame has no local storage. Keep presentation choices in this app instance.
-const preferences = new Map<string, Preferences>();
-
-function Usage({ id }: { id: string }) {
+function Usage() {
   const frame = useRef<HtmlFrameHandle>(null);
-  const read = useRpc(readView);
+  const read = useRpc(readView),
+    save = useRpc(saveOrder);
   const [ready, setReady] = useState(false);
+  const revision = useRef(0);
+  const pending = useRef(Promise.resolve());
   useEffect(() => {
     if (!ready) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     async function update() {
+      const request = revision.current;
       try {
+        await pending.current;
         const data = await read({});
-        if (!disposed)
+        if (!disposed && request === revision.current)
           frame.current?.postMessage({
             type: "poolside",
             doc: project(data),
             failed: data.failed,
-            preferences: preferences.get(id),
           });
       } catch {
         if (!disposed)
@@ -38,26 +38,24 @@ function Usage({ id }: { id: string }) {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [id, read, ready]);
+  }, [read, ready]);
   function message(input: unknown) {
     if (input === "ready") {
       setReady(true);
       return;
     }
-    if (
-      !input ||
-      typeof input !== "object" ||
-      !("mode" in input) ||
-      !("order" in input)
-    )
-      return;
-    const { mode, order } = input;
-    if (
-      (mode === "activity" || mode === "paseo") &&
-      Array.isArray(order) &&
-      order.every((k) => typeof k === "string")
-    )
-      preferences.set(id, { mode, order });
+    if (!input || typeof input !== "object" || !("order" in input)) return;
+    const keys = orderSchema.safeParse(input.order);
+    if (!keys.success) return;
+    const request = ++revision.current;
+    pending.current = pending.current.then(async () => {
+      let saved = false;
+      try {
+        saved = (await save({ keys: keys.data })).saved;
+      } catch {}
+      if (!saved && request === revision.current)
+        frame.current?.postMessage({ type: "poolside", orderError: true });
+    });
   }
   return (
     <HtmlFrame
@@ -70,5 +68,5 @@ function Usage({ id }: { id: string }) {
   );
 }
 export function Panel({ host }: PluginScreenProps) {
-  return <Usage key={host.id} id={host.id} />;
+  return <Usage key={host.id} />;
 }

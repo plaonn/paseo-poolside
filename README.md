@@ -11,11 +11,11 @@ paseo plugin install github:plaonn/paseo-poolside
 paseo plugin ls poolside
 ```
 
-Allow Poolside in the app. Open **Poolside** in the sidebar footer, or **More → Poolside** on compact layouts. You can move the entry or hide the built-in Usage row in Settings → Sidebar. Poolside leaves those preferences alone.
+Allow Poolside in the app. Choose **Poolside · Plugins** for the top of the sidebar or **Poolside · Footer** for the bottom on wide layouts. Settings → Sidebar controls each entry independently on each device. Both entries can be visible together. Poolside leaves the built-in Usage row and its settings alone.
 
 ## Read the meters
 
-The sidebar opens the dashboard in a full Paseo screen. The Activity tab shows quota rulers without agent activity. Select a five-hour or weekly row to see its details. Paseo switches to the plain bars. Order changes and tab selection are kept per host in the current client session. The isolated HTML frame has no network or persistent browser storage.
+Both sidebar entries show the remaining percentages for each pool and add neutral bars when space permits. A dash indicates a missing or outdated reading. Open either entry to see the same dashboard. Select a five-hour or weekly row for details. Drag a card by its handle or focus the handle and use the up and down arrow keys to change the order. The host saves the order for all its clients in `plugin-data/poolside/card-order.json` using hashed identifiers. The isolated HTML frame has no network or persistent browser storage.
 
 - The fill shows the percentage remaining. The vertical marker tracks time remaining in the current five-hour window. A fill ending before the marker means usage is ahead of an even pace.
 - Weekly cuts estimate how much of the week one full five-hour allowance consumes. The outlined interval is aligned to the estimated opening when uncertainty permits. Otherwise it starts at the remaining balance.
@@ -24,7 +24,7 @@ The sidebar opens the dashboard in a full Paseo screen. The Activity tab shows q
 
 ## Collection and privacy
 
-The server plugin runs a normal `paseo usage ls --json` at startup and every minute, including while the panel is closed. It targets the daemon home. Paseo may fetch automatic sources after cache expiry. Manual sources can remain unfetched. Poolside never requests a forced refresh, starts an agent or sends a model prompt. Opening the panel reads the host's in-memory view.
+The server plugin runs a normal `paseo usage ls --json` at startup and every minute, including while the panel is closed. It targets the daemon home. Paseo may fetch automatic sources after cache expiry. Manual sources can remain unfetched. Poolside never requests a forced refresh, starts an agent or sends a model prompt. The sidebar and panel read the host's in-memory view.
 
 The legacy public SDK list omits report IDs, per-report success times and unfetched reports. Poolside uses the common CLI instead. It pairs one unambiguous 5h and 7d window per report. Multi-pool reports require a verified mapping. The only exception table comes from the dashboard and matches Antigravity's separate Gemini and third-party window IDs. Unknown combinations still show individual meters.
 
