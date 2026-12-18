@@ -1,0 +1,21 @@
+{
+  "name": "paseo-poolside",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.21.3",
+    "@types/node": "^24",
+    "@types/react": "^19.2.14",
+    "react": "^19.2.3",
+    "react-native": "^0.86.3",
+    "tsx": "^4",
+    "typescript": "^5.9",
+    "zod": "^4"
+  }
+}

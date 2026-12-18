@@ -1,0 +1,6 @@
+{
+  "id": "poolside",
+  "name": "Poolside",
+  "description": "Read-only usage meters and measured weekly scales for this host.",
+  "requirements": { "paseo": ">=0.21.3" }
+}

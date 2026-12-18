@@ -1,0 +1,10 @@
+Poolside includes adaptations of paseo-usage-dashboard
+https://github.com/plaonn/paseo-usage-dashboard/tree/fba0cb6d190e7276c2c13a87cbf7376c29f17a22
+
+Copyright (c) 2026
+Distributed under the MIT License reproduced in LICENSE.
+
+server/collect.ts and server/ruler.ts adapt the window matching, segment
+tracking, rounding bounds, ratio estimation and opening calculation from
+collector/collect.py. client/geometry.ts and client/panel.tsx adapt the
+remaining meters, clock markers and weekly ruler from server/index.html.

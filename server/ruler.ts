@@ -1,0 +1,184 @@
+// TypeScript port of paseo-usage-dashboard/collector/collect.py (MIT, see NOTICE).
+import type { Scale } from "../shared/report";
+export type Point = {
+  time: number;
+  f: number;
+  w: number;
+  fr: number;
+  wr: number;
+};
+type Segment = {
+  a: Point;
+  b: Point;
+  peak: number;
+  drop: number;
+  bad?: boolean;
+  closed?: boolean;
+};
+export type History = { count: number; segments: Segment[] };
+const close = (x: number, y: number) => Math.abs(x - y) <= 120000;
+const idle = (s: Segment) =>
+  !s.bad && !s.closed && s.a.f === 0 && s.b.f === 0 && s.a.w === s.b.w;
+const quantum = (v: number) =>
+  Number.isInteger(v)
+    ? 0.5
+    : 0.5 * 10 ** -Math.min(6, String(v).split(".")[1]?.length ?? 6);
+export function prune(h: History, now: number) {
+  h.segments = h.segments.filter((s) => now - s.b.time <= 14 * 86400000);
+  if (h.segments.length > 80)
+    h.segments = h.segments
+      .filter((s, i, a) => i === a.length - 1 || !idle(s))
+      .slice(-80);
+}
+export function record(h: History, p: Point) {
+  const s = h.segments.at(-1);
+  if (s && p.time <= s.b.time) return;
+  h.count++;
+  // Compare to the first reset, not to a moving sequence of jittered clocks.
+  if (
+    !s ||
+    !close(s.a.fr, p.fr) ||
+    !close(s.a.wr, p.wr) ||
+    p.time >= Math.min(s.a.fr, s.a.wr)
+  ) {
+    if (s && idle(s) && p.f === 0 && p.w === s.b.w && close(s.a.wr, p.wr))
+      h.segments.pop();
+    if (p.f < 100 && p.w < 100)
+      h.segments.push({ a: p, b: p, peak: p.w, drop: 0 });
+    return;
+  }
+  if (s.bad || s.closed) return;
+  if (
+    p.f < s.b.f - Math.max(2 * quantum(p.f), 0.5) ||
+    p.w < s.a.w - Math.max(2 * quantum(p.w), 0.5)
+  ) {
+    s.bad = true;
+    return;
+  }
+  if (p.f >= 100 || p.w >= 100) {
+    s.closed = true;
+    return;
+  }
+  s.peak = Math.max(s.peak, p.w);
+  s.drop = Math.max(s.drop, s.peak - p.w);
+  s.b = { ...p, f: Math.max(s.b.f, p.f) };
+}
+
+type Probe = { df: number; dw: number; qf: number; qw: number };
+function probe(chain: Segment[]): Probe {
+  const { a } = chain[0],
+    { b } = chain[chain.length - 1];
+  return {
+    df: chain.reduce((v, s) => v + s.b.f, -a.f),
+    dw: b.w - a.w,
+    qf: chain.reduce((v, s) => v + quantum(s.b.f), quantum(a.f)),
+    qw: quantum(a.w) + quantum(b.w) + Math.max(...chain.map((s) => s.drop)),
+  };
+}
+function bounds({ df, dw, qf, qw }: Probe) {
+  return [Math.max(0, dw - qw) / (df + qf), Math.min(1, (dw + qw) / (df - qf))];
+}
+export function estimate(h: History, p: Point): Scale | null {
+  // Telescope rounding uncertainty only across continuous weekly readings.
+  const chains: Segment[][] = [],
+    checks: Probe[] = [],
+    prefixes: Probe[] = [];
+  let chain: Segment[] = [];
+  for (const s of h.segments) {
+    const r = probe([s]);
+    if (r.df <= r.qf || r.dw < -r.qw || (r.df < 10 && r.dw <= 0)) {
+      if (r.df !== 0 || r.dw !== 0 || s.bad) chain = [];
+      continue;
+    }
+    if (s.bad) {
+      prefixes.push(r);
+      chain = [];
+      continue;
+    }
+    checks.push(r);
+    const prev = chain.at(-1);
+    if (
+      !prev ||
+      prev.closed ||
+      s.a.time >= prev.a.wr ||
+      !close(prev.a.wr, s.a.wr) ||
+      Math.abs(s.a.w - prev.b.w) > 1e-6
+    ) {
+      chain = [];
+      chains.push(chain);
+    }
+    chain.push(s);
+  }
+  const parts = chains.map(probe);
+  const fallback = !parts.some((r) => r.dw > 0);
+  if (fallback) {
+    parts.push(...prefixes);
+    checks.push(...prefixes);
+  }
+  const total = parts.reduce(
+    (v, r) => ({
+      df: v.df + r.df,
+      dw: v.dw + r.dw,
+      qf: v.qf + r.qf,
+      qw: v.qw + r.qw,
+    }),
+    { df: 0, dw: 0, qf: 0, qw: 0 },
+  );
+  const k = total.dw / total.df;
+  if (total.df <= total.qf || !(k > 0 && k <= 1)) return null;
+  let [lo, hi] = bounds(total);
+  if (!(lo <= k && k <= hi)) return null;
+  const ranges = checks.map(bounds);
+  const consistent = ranges.every(([l, u]) => u >= lo && l <= hi);
+  if (!consistent) {
+    const rates = checks.map((r) => r.dw / r.df);
+    const min = Math.min(...rates),
+      max = Math.max(...rates);
+    if (!lo || min <= 0 || max / min > 1.5) return null;
+    lo = Math.min(lo, min, ...ranges.map(([l]) => l).filter((l) => l > 0));
+    hi = Math.min(1, Math.max(hi, max, ...ranges.map(([, u]) => u)));
+  }
+  const quality = !lo
+    ? "weak"
+    : consistent && !fallback && total.df >= 50 && (hi - lo) / k <= 0.25
+      ? "precise"
+      : "preliminary";
+  const result: Scale = {
+    size: k * 100,
+    low: lo * 100,
+    high: hi * 100,
+    quality,
+    anchor: null,
+    shortReset: null,
+  };
+  const s = h.segments.at(-1);
+  if (
+    !s ||
+    s.bad ||
+    s.closed ||
+    quality === "weak" ||
+    !p.f ||
+    s.b.time !== p.time
+  )
+    return result;
+  const { a } = s,
+    qf = quantum(a.f),
+    qw = quantum(a.w) + s.drop;
+  const opening = Math.max(0, a.w - k * a.f);
+  const lower = Math.max(0, a.w - qw - hi * (a.f + qf));
+  const upper = Math.min(
+    p.w + quantum(p.w),
+    a.w + qw - lo * Math.max(0, a.f - qf),
+  );
+  if (
+    lower <= opening &&
+    opening <= upper &&
+    upper - lower <= 50 * k &&
+    p.w - opening >= -1 &&
+    p.w - opening <= 100 * hi + 1
+  ) {
+    result.anchor = 100 - opening;
+    result.shortReset = p.fr;
+  }
+  return result;
+}
