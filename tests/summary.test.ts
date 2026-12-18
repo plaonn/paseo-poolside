@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
+import { display } from "../shared/display";
 import { dashboard } from "../client/dashboard";
 import { project } from "../client/project";
 import { percent, summary } from "../client/summary";
@@ -172,4 +173,44 @@ test("dashboard only starts a drag from the grip and has no mode switch", () => 
   assert.match(dashboard, /grip.onpointerdown/);
   assert.match(dashboard, /grip.onpointercancel/);
   assert.match(dashboard, /touch-action: none/);
+});
+
+test("sidebar layout defaults to per-pool rows and saves only a boolean", () => {
+  assert.equal(display.scope, "host");
+  assert.deepEqual(display.schema.parse({}), { inline: false });
+  assert.deepEqual(display.schema.parse({ inline: true }), { inline: true });
+  assert.equal(display.schema.safeParse({ inline: "false" }).success, false);
+});
+
+test("both layouts receive complete labels for single and paired periods", () => {
+  const rows = summary(
+    collect(
+      [
+        report("claude", [
+          { id: "week", durationSeconds: WEEK, remainingPct: 48 },
+          { id: "session", durationSeconds: FIVE, remainingPct: 32 },
+        ]),
+        report("codex", [
+          { id: "week", durationSeconds: WEEK, remainingPct: 77 },
+        ]),
+        report("nova", [
+          { id: "session", durationSeconds: FIVE, remainingPct: 100 },
+        ]),
+      ],
+      {},
+      now,
+    ),
+    now,
+  );
+  assert.deepEqual(
+    rows.map((r) => [
+      r.name,
+      ...r.values.map((v) => percent(v.left) + " " + v.label),
+    ]),
+    [
+      ["claude", "32% 5h", "48% 1w"],
+      ["codex", "77% 1w"],
+      ["nova", "100% 5h"],
+    ],
+  );
 });

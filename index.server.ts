@@ -1,4 +1,5 @@
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
+import { display } from "./shared/display";
 import { openOrder } from "./server/order";
 import { openHistory } from "./server/storage";
 import { homedir } from "node:os";
@@ -7,6 +8,7 @@ import { collect } from "./server/collect";
 import { readView, saveOrder, type ViewData } from "./shared/report";
 
 export default function contribute(server: PluginServerContext) {
+  server.registerSettings(display);
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
   const dir = join(home, "plugin-data", "poolside");
   const { history, save } = openHistory(dir);

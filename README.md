@@ -13,6 +13,12 @@ paseo plugin ls poolside
 
 Allow Poolside in the app. Choose **Poolside · Plugins** for the top of the sidebar or **Poolside · Footer** for the bottom on wide layouts. Settings → Sidebar controls each entry independently on each device. Both entries can be visible together. Poolside leaves the built-in Usage row and its settings alone.
 
+## Sidebar layout
+
+By default each pool gets a row. Its 5h and 1w readings share the row. A single period uses the entire meter area. Enable **One-line summary** in **Settings → Plugins → Poolside** to fit multiple pools on a line. Names and percentages come first. Bars use spare space, and pools wrap when needed.
+
+Paseo saves this option on the host and shares it across both entries and connected clients. Each device still controls entry visibility in **Settings → Sidebar**.
+
 ## Read the meters
 
 Both sidebar entries show the remaining percentages for each pool and add neutral bars when space permits. A dash indicates a missing or outdated reading. Open either entry to see the same dashboard. Select a five-hour or weekly row for details. Drag a card by its handle or focus the handle and use the up and down arrow keys to change the order. The host saves the order for all its clients in `plugin-data/poolside/card-order.json` using hashed identifiers. The isolated HTML frame has no network or persistent browser storage.
