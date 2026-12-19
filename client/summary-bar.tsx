@@ -265,7 +265,7 @@ function Inline({
               gap: iconGap,
             }}
           >
-            <PoolIdentity row={row} size={size} color={c.foreground} />
+            <PoolIdentity row={row} size={size} color={c.foregroundMuted} />
             <View
               style={{
                 flexDirection: "row",
@@ -331,7 +331,7 @@ function Rows({ rows, size, colors: c }: ContentProps) {
           }}
         >
           <View style={{ minWidth: slots.identity, maxWidth: "100%" }}>
-            <PoolIdentity row={row} size={size} color={c.foreground} />
+            <PoolIdentity row={row} size={size} color={c.foregroundMuted} />
           </View>
           <View
             style={{
