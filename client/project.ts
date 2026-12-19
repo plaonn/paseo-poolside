@@ -22,7 +22,7 @@ export function project(
     counts.set(source, n);
     const multiple =
       data.cards.filter((c) => (c.source ?? c.title) === source).length > 1;
-    // Each quota expires on its own reset. Age only gates the measured ruler.
+    // Each quota expires on its own reset. Age only gates the active slot and forecasts.
     const retained = data.failed || !!card.cached;
     const current = card.status === "available" && !retained;
     const forecastAt =
@@ -50,10 +50,9 @@ export function project(
     const rulers = card.meters
       .filter((m) => m.seconds === WEEK)
       .map((m) => {
-        const activePair =
-          !expired(m.reset) &&
-          windows.some((w) => w.id === m.paired && !w.expired);
-        const s = canEstimate && activePair ? m.scale : null;
+        const s = expired(m.reset) ? null : m.scale;
+        const slotLive =
+          canEstimate && windows.some((w) => w.id === m.paired && !w.expired);
         const ids = { weeklyId: m.id, fiveHourId: m.paired };
         if (!s)
           return {
@@ -72,7 +71,7 @@ export function project(
           slotLow: round(s.low),
           slotHigh: round(s.high),
           slot:
-            s.anchor === null
+            s.anchor === null || !slotLive
               ? null
               : {
                   openedPct: round(100 - s.anchor),

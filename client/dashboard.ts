@@ -259,6 +259,8 @@ const T = IS_KO ? {
     unpaired: "주간 눈금 없음 · 짝지을 5시간 창 없음",
   }[s] || "주간 눈금 없음 · 아직 측정되지 않음"),
   detailToggleLabel: (name, prelim) => name + " 활동 상세" + (prelim ? " (초기 추정)" : ""),
+  measured: (at, age, hint) => "마지막 측정 " + at + " (" + age + ")" + (hint ? " · 갱신 버튼을 누르면 새로 측정함" : ""),
+  notMeasured: "측정 시각 정보 없음",
   updated: x => "마지막 갱신 " + x,
   justNow: "방금",
   minsAgo: m => m + "분 전",
@@ -310,6 +312,8 @@ const T = IS_KO ? {
     unpaired: "Weekly ruler: no paired 5h window",
   }[s] || "Weekly ruler: not yet measured"),
   detailToggleLabel: (name, prelim) => name + " activity details" + (prelim ? " (preliminary estimate)" : ""),
+  measured: (at, age, hint) => "Last measured " + at + " (" + age + ")" + (hint ? " · Use the refresh button for a new reading" : ""),
+  notMeasured: "Measurement time unavailable",
   updated: x => "Updated " + x,
   justNow: "just now",
   minsAgo: m => m + "m ago",
@@ -479,7 +483,6 @@ function validRuler(a, w, nowMs, allowWeak = false) {
 }
 
 function weeklyEstimate(a, w, st, allowWeak = false) {
-  if (!a.canEstimate) return null;
   return validRuler(a, w, st.nowMs, allowWeak);
 }
 
@@ -562,7 +565,7 @@ function accountPools(a, windows) {
 
 // Activity-only bar overlays (marks only; details live inside the per-pool disclosure).
 function activityMeter(bar, a, w, remaining, st, tone = "", limit = null, usedMode = false, usedPct = null) {
-  const e = fiveHourElapsed(w, st.nowMs);
+  const e = a.canEstimate ? fiveHourElapsed(w, st.nowMs) : null;
   const r = num(remaining) ? weeklyEstimate(a, w, st) : null;
   if (e == null && !r && !limit) return bar;
   const meter = el("div", "meter");
@@ -581,7 +584,8 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null, usedMo
     const anchor = usedMode
       ? (slot && slot.tight ? slot.opened : used)
       : (slot && slot.tight ? 100 - slot.opened : remaining);
-    const drawSlot = usedMode ? anchor < 100 : anchor > 0;
+    // An aged reading keeps the cuts but cannot place the current window.
+    const drawSlot = a.canEstimate && (usedMode ? anchor < 100 : anchor > 0);
     let hasRulerMarks = false;
     if (r.slotPct >= MIN_CUT_PCT) {
       const n0 = Math.ceil(-anchor / r.slotPct), n1 = Math.floor((100 - anchor) / r.slotPct);
@@ -669,11 +673,16 @@ function weeklyLimit(a, five, week, rem, r, st, tr) {
   return { usable, label: tr.usable(r1(usable), early), early, range };
 }
 
+function measuredLine(a, st, tr) {
+  const iso = a.observedAt || a.successfulAt;
+  const at = fmtUpdatedTooltip(iso, st.nowMs, tr);
+  return at ? tr.measured(at, ago(st.nowMs - Date.parse(iso), tr), !a.canEstimate && Boolean(a.orderId)) : tr.notMeasured;
+}
+
 // Build per-row disclosure content so each bar shows only its own hidden details.
 function poolDetails(a, pool, st, tr) {
   const fresh = a.canEstimate;
   const estimate = pool.week && weeklyEstimate(a, pool.week, st, true);
-  if (!fresh && !estimate) return { five: null, week: null };
   const fiveLines = [];
   const weekLines = [];
   let prelim = false;
@@ -693,7 +702,7 @@ function poolDetails(a, pool, st, tr) {
       } else {
         prelim = isPreliminary(r);
         // The balance uses the same snapshot as the weekly ruler, even while idle.
-        if (num(wRem) && wRem === rem) {
+        if (fresh && num(wRem) && wRem === rem) {
           limit = weeklyLimit(a, pool.five, pool.week, rem, r, st, tr);
           if (limit) fiveLines.push(tr.limitedDetail(limit.early, limit.range));
         }
@@ -702,7 +711,7 @@ function poolDetails(a, pool, st, tr) {
         const slot = !fresh ? null : currentSlot(a, r, wUsed, st.nowMs);
         if (slot && slot.tight) weekLines.push(tr.slotNow(r1(slot.actual), r1(r.slotPct)));
       }
-    } else if (fresh) {
+    } else if (!pool.week.expired) {
       const rawRuler = rulerForWeekly(a, pool.week);
       if (rawRuler && rawRuler.status) weekLines.push(tr.rulerStatus(rawRuler.status));
     }
@@ -1117,14 +1126,12 @@ function render(doc) {
     }
 
     const body = staleCard && hasBody ? el("div", "stale-body") : card;
-    const forecastAt = a.forecastAt;
+    const forecastAt = a.canEstimate ? a.forecastAt : null;
     const rowDetails = new Map();
-    if (a.canEstimate) {
-      for (const pool of accountPools(a, windows)) {
-        const details = poolDetails(a, pool, actSt, T);
-        if (pool.five && details.five) rowDetails.set(pool.five, { pool, detail: details.five });
-        if (pool.week && details.week) rowDetails.set(pool.week, { pool, detail: details.week });
-      }
+    for (const pool of accountPools(a, windows)) {
+      const details = poolDetails(a, pool, actSt, T);
+      if (pool.five && details.five) rowDetails.set(pool.five, details.five);
+      if (pool.week && details.week) rowDetails.set(pool.week, details.week);
     }
     for (const w of windows) {
       const remaining = w.remainingPct ?? (w.usedPct == null ? null : 100 - w.usedPct);
@@ -1133,22 +1140,23 @@ function render(doc) {
       const used = usedRaw == null ? null : clamp(usedRaw);
       const shown = usedMode ? used : rem;
       const resetPassed = w.expired;
-      const allowActivity = a.canEstimate && !resetPassed;
+      // Every bar opens a popup. Aged or otherwise empty ones say when they were measured.
+      const detail = rowDetails.get(w) || { lines: [], prelim: false, limit: null };
+      if (!a.canEstimate || !detail.lines.length) detail.lines.push(measuredLine(a, actSt, T));
+      const limit = detail.limit;
       const row = el("div", resetPassed ? "row reset-passed" : "row");
       if (w.id && row.setAttribute) row.setAttribute("data-window-id", w.id);
       const top = el("div", "row-top");
       const left = el("span", "row-left");
       left.append(el("span", "row-label", w.label || w.id));
-      const slotSummary = allowActivity ? fmtRowSlots(a, w, rem, actSt, T) : null;
+      const slotSummary = !resetPassed ? fmtRowSlots(a, w, rem, actSt, T) : null;
       if (slotSummary) {
         const rs = el("span", "row-slots", slotSummary.text);
         rs.title = slotSummary.tip;
         left.append(rs);
       }
       top.append(left);
-      const anchored = allowActivity ? rowDetails.get(w) : null;
-      const limit = anchored && anchored.detail.limit;
-      const content = anchored ? el("div", "pool-hit") : row;
+      const content = el("div", "pool-hit");
       const reported = shown == null ? "—" : (usedMode ? T.pctUsed(Math.round(shown)) : T.pctLeft(Math.round(shown)));
       const pct = el("span", "row-pct", limit ? null : reported);
       if (limit) {
@@ -1182,37 +1190,34 @@ function render(doc) {
         }
       }
 
-      content.append(allowActivity ? activityMeter(bar, a, w, rem, actSt, tone, limit, usedMode, used) : bar);
+      content.append(!resetPassed ? activityMeter(bar, a, w, rem, actSt, tone, limit, usedMode, used) : bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
       if (subText) content.append(el("div", "sub", subText));
-      if (anchored) {
-        row.classList.add("has-pool-popup");
-        const { pool, detail } = anchored;
-        const detailId = "act-detail-" + (a.orderId || idx) + "-" + windows.indexOf(w);
-        content.setAttribute("role", "button");
-        content.tabIndex = 0;
-        content.setAttribute("aria-controls", detailId);
-        content.setAttribute("aria-label", T.detailToggleLabel(w.label || pool.label, detail.prelim) +
-          (limit ? ", " + reported + ", " + limit.label : ""));
-        const popup = el("div", "act-detail");
-        popup.id = detailId;
-        for (const line of detail.lines) popup.append(el("div", "act-detail-line", line));
-        function reveal(open) {
-          content.setAttribute("aria-expanded", open ? "true" : "false");
-          popup.hidden = !open;
-        }
-        function toggle() {
-          const wasOpen = !popup.hidden;
-          closePoolPopups();
-          if (!wasOpen) { openPools.add(detailId); reveal(true); }
-        }
-        reveal(openPools.has(detailId));
-        content.onclick = toggle;
-        content.onkeydown = (ev) => {
-          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); }
-        };
-        row.append(content, popup);
+      row.classList.add("has-pool-popup");
+      const detailId = "act-detail-" + (a.orderId || idx) + "-" + windows.indexOf(w);
+      content.setAttribute("role", "button");
+      content.tabIndex = 0;
+      content.setAttribute("aria-controls", detailId);
+      content.setAttribute("aria-label", T.detailToggleLabel(w.label || w.id || a.name, detail.prelim) +
+        (limit ? ", " + reported + ", " + limit.label : ""));
+      const popup = el("div", "act-detail");
+      popup.id = detailId;
+      for (const line of detail.lines) popup.append(el("div", "act-detail-line", line));
+      function reveal(open) {
+        content.setAttribute("aria-expanded", open ? "true" : "false");
+        popup.hidden = !open;
       }
+      function toggle() {
+        const wasOpen = !popup.hidden;
+        closePoolPopups();
+        if (!wasOpen) { openPools.add(detailId); reveal(true); }
+      }
+      reveal(openPools.has(detailId));
+      content.onclick = toggle;
+      content.onkeydown = (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); }
+      };
+      row.append(content, popup);
       addPin(row,w);
       body.append(row);
     }

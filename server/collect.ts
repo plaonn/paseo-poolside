@@ -204,50 +204,48 @@ export function collect(
         ?.map((d) => ({ label: name(d.label, ""), value: name(d.value, "") }))
         .filter((d) => d.label && d.value && d.value !== accountLabel),
     });
-    if (
-      status !== "available" ||
-      !r ||
-      observed === null ||
-      !fresh(observed, now)
-    )
-      continue;
+    if (!r || observed === null) continue;
+    const live = status === "available" && fresh(observed, now);
     for (const [a, b] of pairs(e.sourceId, windows)) {
       const short = meters[windows.indexOf(a)],
         long = meters[windows.indexOf(b)];
       long.paired = short.id;
       const { used: f, reset: fr } = short,
         { used: w, reset: wr } = long;
-      if (
-        f === null ||
-        w === null ||
-        fr === null ||
-        wr === null ||
-        Math.min(fr, wr) <= Math.max(observed, now) ||
-        fr - observed > FIVE * 1000 + 120000 ||
-        wr - observed > WEEK * 1000 + 120000
-      )
-        continue;
       const key = hash(e.sourceId, e.id, r.planLabel, a.id, b.id);
-      const h = (state[key] ??= { last: 0, segments: [], count: 0 });
-      if (observed < h.last) continue;
-      const point = { time: observed, f, w, fr, wr };
-      if (observed > h.last) {
-        record(h, point);
-        h.last = observed;
-        prune(h, now);
-      }
-      const last = h.segments.at(-1);
-      long.count = h.count;
+      // Only a live reading of two running windows may extend the history.
       if (
-        last &&
-        !last.bad &&
-        last.b.time === observed &&
-        last.b.fr === fr &&
-        last.b.wr === wr &&
-        last.b.f === f &&
-        last.b.w === w
-      )
-        long.scale = estimate(h, point);
+        live &&
+        f !== null &&
+        w !== null &&
+        fr !== null &&
+        wr !== null &&
+        Math.min(fr, wr) > Math.max(observed, now) &&
+        fr - observed <= FIVE * 1000 + 120000 &&
+        wr - observed <= WEEK * 1000 + 120000
+      ) {
+        const h = (state[key] ??= { last: 0, segments: [], count: 0 });
+        if (observed > h.last) {
+          record(h, { time: observed, f, w, fr, wr });
+          h.last = observed;
+          prune(h, now);
+        }
+      }
+      // The measured ratio outlives a spent 5h window or an aged reading. It
+      // lasts until the weekly reset unless the history broke off.
+      const h = state[key];
+      if (!h || w === null || wr === null || wr <= now || observed < h.last)
+        continue;
+      long.count = h.count;
+      const last = h.segments.at(-1);
+      if (last && !last.bad)
+        long.scale = estimate(h, {
+          time: observed,
+          f: f ?? 0,
+          w,
+          fr: fr ?? 0,
+          wr,
+        });
     }
   }
   return { checked: now, failed: false, storageError: false, cards };

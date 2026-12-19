@@ -132,110 +132,110 @@ test("Escape dismisses an expanded meter before closing the usage dialog", () =>
   assert.deepEqual(messages, ["close"]);
 });
 
-test("used mode mirrors 5h pace, weekly ruler, active slot and labels while keeping remaining mode unchanged", () => {
-  type Node = {
-    tag: string;
-    className: string;
-    textContent: string;
-    style: Record<string, string>;
-    attrs: Record<string, string>;
-    children: Node[];
-    append: (...nodes: Node[]) => void;
-    setAttribute: (k: string, v: string) => void;
-    getAttribute: (k: string) => string | undefined;
-    replaceChildren: () => void;
-    classList: { add: (...c: string[]) => void };
-    dataset: Record<string, string>;
-    childElementCount: number;
+type Node = {
+  tag: string;
+  className: string;
+  textContent: string;
+  style: Record<string, string>;
+  attrs: Record<string, string>;
+  children: Node[];
+  append: (...nodes: Node[]) => void;
+  setAttribute: (k: string, v: string) => void;
+  getAttribute: (k: string) => string | undefined;
+  replaceChildren: () => void;
+  classList: { add: (...c: string[]) => void };
+  dataset: Record<string, string>;
+  childElementCount: number;
+};
+function make(tag: string): Node {
+  const node: Node = {
+    tag,
+    className: "",
+    textContent: "",
+    style: {},
+    attrs: {},
+    children: [],
+    dataset: {},
+    get childElementCount() {
+      return this.children.length;
+    },
+    append(...nodes) {
+      this.children.push(...nodes);
+    },
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    getAttribute(k) {
+      return this.attrs[k];
+    },
+    replaceChildren() {
+      this.children = [];
+    },
+    classList: {
+      add(...cs) {
+        node.className = [node.className, ...cs].filter(Boolean).join(" ");
+      },
+    },
   };
-  function make(tag: string): Node {
-    const node: Node = {
-      tag,
-      className: "",
-      textContent: "",
-      style: {},
-      attrs: {},
-      children: [],
-      dataset: {},
-      get childElementCount() {
-        return this.children.length;
-      },
-      append(...nodes) {
-        this.children.push(...nodes);
-      },
-      setAttribute(k, v) {
-        this.attrs[k] = v;
-      },
-      getAttribute(k) {
-        return this.attrs[k];
-      },
-      replaceChildren() {
-        this.children = [];
-      },
-      classList: {
-        add(...cs) {
-          node.className = [node.className, ...cs].filter(Boolean).join(" ");
-        },
-      },
-    };
-    return node;
-  }
-  const all = (root: Node): Node[] => [
-    root,
-    ...root.children.flatMap((c) => all(c)),
-  ];
-  const byClass = (root: Node, cls: string) =>
-    all(root).filter((n) => n.className.split(/\s+/).includes(cls));
+  return node;
+}
+const all = (root: Node): Node[] => [
+  root,
+  ...root.children.flatMap((c) => all(c)),
+];
+const byClass = (root: Node, cls: string) =>
+  all(root).filter((n) => n.className.split(/\s+/).includes(cls));
 
-  function runScript(lang: string, fixedNow: number) {
-    const script = dashboard.split("<script>")[1].split("</script>")[0];
-    const meta = make("div");
-    const app = make("div");
-    const actions = make("div");
-    let onMessage!: (ev: { data: unknown }) => void;
-    class FixedDate extends Date {
-      static now() {
-        return fixedNow;
-      }
+function runScript(lang: string, fixedNow: number) {
+  const script = dashboard.split("<script>")[1].split("</script>")[0];
+  const meta = make("div");
+  const app = make("div");
+  const actions = make("div");
+  let onMessage!: (ev: { data: unknown }) => void;
+  class FixedDate extends Date {
+    static now() {
+      return fixedNow;
     }
-    const context = {
-      navigator: { language: lang },
-      document: {
-        documentElement: { lang: "", style: { setProperty() {} } },
-        title: "",
-        body: {},
-        createElement: make,
-        createElementNS: (_ns: string, tag: string) => make(tag),
-        getElementById: (id: string) => (id === "meta" ? meta : app),
-        querySelector: (sel: string) => (sel === ".actions" ? actions : null),
-        querySelectorAll: () => [],
-        addEventListener() {},
-      },
-      window: {
-        addEventListener(ev: string, fn: typeof onMessage) {
-          if (ev === "message") onMessage = fn;
-        },
-        parent: { postMessage() {} },
-      },
-      Date: FixedDate,
-      Math,
-      Number,
-      String,
-      Array,
-      Set,
-      Map,
-      Object,
-      parseFloat,
-      encodeURIComponent,
-      getComputedStyle: () => ({ color: "#eceef2" }),
-    };
-    runInNewContext(script, context);
-    return {
-      app,
-      send: (data: unknown) => onMessage({ data }),
-    };
   }
+  const context = {
+    navigator: { language: lang },
+    document: {
+      documentElement: { lang: "", style: { setProperty() {} } },
+      title: "",
+      body: {},
+      createElement: make,
+      createElementNS: (_ns: string, tag: string) => make(tag),
+      getElementById: (id: string) => (id === "meta" ? meta : app),
+      querySelector: (sel: string) => (sel === ".actions" ? actions : null),
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    window: {
+      addEventListener(ev: string, fn: typeof onMessage) {
+        if (ev === "message") onMessage = fn;
+      },
+      parent: { postMessage() {} },
+    },
+    Date: FixedDate,
+    Math,
+    Number,
+    String,
+    Array,
+    Set,
+    Map,
+    Object,
+    parseFloat,
+    encodeURIComponent,
+    getComputedStyle: () => ({ color: "#eceef2" }),
+  };
+  runInNewContext(script, context);
+  return {
+    app,
+    send: (data: unknown) => onMessage({ data }),
+  };
+}
 
+test("used mode mirrors 5h pace, weekly ruler, active slot and labels while keeping remaining mode unchanged", () => {
   const nowMs = Date.now();
   const fiveReset = new Date(nowMs + 13500 * 1000).toISOString(); // 25% of 5h elapsed
   const weekReset = new Date(nowMs + 3 * 86400 * 1000).toISOString();
@@ -361,6 +361,105 @@ test("used mode mirrors 5h pace, weekly ruler, active slot and labels while keep
   assert.equal(byClass(remCapRows[0], "blocked").length, 0);
   assert.equal(byClass(remCapRows[0], "slot-rem")[0].style.left, "50%");
   assert.equal(byClass(remCapRows[0], "slot-rem")[0].style.width, "30%");
+});
+
+test("an aged reading keeps weekly cuts and its popup, without the active slot or a forecast", () => {
+  const at = Date.now();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const account = (canEstimate: boolean, fiveExpired = false) => ({
+    source: "codex",
+    orderId: "a",
+    name: "Codex",
+    status: "available",
+    retained: false,
+    canEstimate,
+    forecastAt: iso(at - 1500000),
+    observedAt: iso(at - 1500000),
+    windows: [
+      {
+        id: "five",
+        label: "5-hour",
+        durationSeconds: 18000,
+        resetsAt: iso(fiveExpired ? at - 60000 : at + 9000000),
+        usedPct: fiveExpired ? null : 60,
+        remainingPct: fiveExpired ? null : 40,
+        expired: fiveExpired,
+      },
+      {
+        id: "week",
+        label: "Weekly",
+        durationSeconds: 604800,
+        resetsAt: iso(at + 3 * 86400000),
+        runsOutAt: iso(at + 86400000),
+        usedPct: 70,
+        remainingPct: 30,
+        expired: false,
+      },
+      {
+        id: "month",
+        label: "Monthly",
+        durationSeconds: 2592000,
+        resetsAt: iso(at + 9 * 86400000),
+        usedPct: 10,
+        remainingPct: 90,
+        expired: false,
+      },
+    ],
+    activity: {
+      rulers: [
+        {
+          weeklyId: "week",
+          fiveHourId: "five",
+          status: "ok",
+          confidence: "precise",
+          slotPct: 20,
+          slotLow: 19,
+          slotHigh: 21,
+          slot: null,
+        },
+      ],
+    },
+  });
+  for (const [lang, measured, forecast] of [
+    ["en-US", /^Last measured .+ \(25m ago\) · Use the refresh button/, /runs out/],
+    ["ko-KR", /^마지막 측정 .+ \(25분 전\) · 갱신 버튼을 누르면/, /한도에 도달/],
+  ] as const) {
+    const ui = runScript(lang, at);
+    const show = (a: unknown, displayAs = "remaining") => {
+      ui.send({
+        type: "poolside",
+        doc: { failed: false, accounts: [a] },
+        displayAs,
+      });
+      return byClass(ui.app, "row");
+    };
+    const lines = (row: Node) =>
+      byClass(row, "act-detail-line").map((n) => n.textContent);
+    const cuts = (row: Node) =>
+      byClass(row, "cut").map((n) => n.style.left);
+
+    const live = show(account(true));
+    assert.equal(byClass(live[1], "slot").length, 1);
+    assert.match(byClass(live[1], "sub")[0].textContent, forecast);
+    assert.ok(live.every((row) => lines(row).length > 0));
+    assert.doesNotMatch(lines(live[1]).join(), measured);
+
+    for (const mode of ["remaining", "used"]) {
+      for (const expired of [false, true]) {
+        const aged = show(account(false, expired), mode);
+        assert.deepEqual(
+          cuts(aged[1]),
+          mode === "used"
+            ? ["10%", "30%", "50%", "90%"]
+            : ["10%", "50%", "70%", "90%"],
+        );
+        for (const mark of ["slot", "slot-rem", "stripe", "slot-pace", "pace", "usable"])
+          assert.equal(aged.flatMap((r) => byClass(r, mark)).length, 0, mark);
+        assert.doesNotMatch(byClass(aged[1], "sub")[0].textContent, forecast);
+        for (const row of aged) assert.match(lines(row).at(-1)!, measured);
+      }
+    }
+  }
 });
 
 test("drag reorder keeps shifted slot across release jitter and lost pointer capture", () => {

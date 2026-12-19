@@ -140,10 +140,47 @@ test("even sub-tolerance drift cannot straddle the old reset", () => {
     null,
   );
 });
-test("saturation and large regressions stop the active ruler", () => {
+test("a spent window keeps the measured ruler and its opening", () => {
   for (const [f, w] of [
     [100, 30],
     [60, 100],
+  ]) {
+    const state: Store = {};
+    run(state);
+    const measured = run(state, report(now + 1, 50, 28)).scale!;
+    for (const t of [now + 2, now + 3]) {
+      const m = run(state, report(t, f, w));
+      assert.equal(m.scale?.size, measured.size);
+    }
+    assert.equal(Object.values(state)[0].segments[0].b.f, 50);
+  }
+  const state: Store = {};
+  run(state, report(now, 0, 20));
+  run(state, report(now + 1, 80, 36));
+  const view = collect([report(now + 2, 100, 40)], state, now + 2);
+  const r = project(view)!.accounts[0].activity.rulers[0];
+  assert.equal(r.status, "ok");
+  assert.ok("slot" in r);
+  assert.equal(r.slot?.openedPct, 20);
+});
+test("a manual reading first seen after 20 minutes shows the stored ruler without training it", () => {
+  const state: Store = {};
+  run(state, report(now, 0, 20));
+  run(state, report(now + 1, 80, 36));
+  const before = structuredClone(state);
+  const at = now + 2 + FRESH + 1;
+  const card = project(collect([report(now + 2, 85, 37)], state, at))!
+    .accounts[0];
+  assert.equal(card.canEstimate, false);
+  const r = card.activity.rulers[0];
+  assert.equal(r.status, "ok");
+  assert.ok("slot" in r);
+  assert.equal(r.slot, null);
+  assert.deepEqual(state, before);
+  assert.equal(run(state, report(now + 2, 85, 37), week).scale, null);
+});
+test("large regressions stop the active ruler", () => {
+  for (const [f, w] of [
     [1, 30],
     [60, 5],
   ]) {
@@ -204,19 +241,25 @@ test("a duplicate report cannot partially advance the history", () => {
   assert.deepEqual(state, {});
 });
 
-test("reading outlives the measured ruler, which also stops at the short reset", () => {
+test("the measured ruler lasts until the weekly reset, its slot only while fresh and within the 5h window", () => {
   const state: Store = {};
   run(state, report(now, 0, 20));
   const view = collect([report(now + 1, 80, 36)], state, now + 1);
   const card = (at: number) => project(view, [], at)!.accounts[0];
-  assert.equal(card(now + 1 + FRESH).activity.rulers[0].status, "ok");
+  const ruler = (at: number) => {
+    const r = card(at).activity.rulers[0];
+    return [r.status, "slot" in r && r.slot !== null];
+  };
+  assert.deepEqual(ruler(now + 1 + FRESH), ["ok", true]);
   const older = card(now + 2 + FRESH);
   assert.equal(older.canEstimate, false);
   assert.equal(older.windows[1].usedPct, 36);
-  assert.notEqual(older.activity.rulers[0].status, "ok");
+  assert.deepEqual(ruler(now + 2 + FRESH), ["ok", false]);
   view.cards[0].meters[0].reset = now + 10;
   const split = card(now + 10);
   assert.equal(split.windows[0].expired, true);
   assert.equal(split.windows[1].usedPct, 36);
-  assert.notEqual(split.activity.rulers[0].status, "ok");
+  assert.deepEqual(ruler(now + 10), ["ok", false]);
+  assert.deepEqual(ruler(week - 1), ["ok", false]);
+  assert.notEqual(card(week).activity.rulers[0].status, "ok");
 });

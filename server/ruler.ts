@@ -152,15 +152,15 @@ export function estimate(h: History, p: Point): Scale | null {
     shortReset: null,
   };
   const s = h.segments.at(-1);
-  if (
-    !s ||
-    s.bad ||
-    s.closed ||
-    quality === "weak" ||
-    !p.f ||
-    s.b.time !== p.time
-  )
-    return result;
+  // A full window stops the segment, but its measured opening still holds.
+  const current =
+    s &&
+    (s.b.time === p.time ||
+      (s.closed &&
+        close(s.a.fr, p.fr) &&
+        close(s.a.wr, p.wr) &&
+        p.time < Math.min(s.a.fr, s.a.wr)));
+  if (!s || !current || s.bad || quality === "weak" || !p.f) return result;
   const { a } = s,
     qf = quantum(a.f),
     qw = quantum(a.w) + s.drop;
