@@ -7,7 +7,21 @@ import {
 } from "@getpaseo/plugin/client";
 import { display } from "../shared/display";
 import { readView, type ViewData } from "../shared/report";
-import { summary, percent } from "./summary";
+import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
+import {
+  inlineLayout,
+  inlineName,
+  rowLayout,
+  measureLabels,
+  period,
+  iconSize,
+  iconGap,
+  poolGap,
+  valueGap,
+  meterGap,
+  type Widths,
+} from "./layout";
+import { summary, percent, type Line } from "./summary";
 
 export function SummaryBar({
   theme,
@@ -73,127 +87,304 @@ export function SummaryBar({
         paddingVertical: 7,
         borderRadius: 7,
         minHeight: 32,
-        justifyContent: inline ? "flex-start" : "center",
-        flexDirection: inline ? "row" : "column",
-        flexWrap: inline ? "wrap" : "nowrap",
-        columnGap: 14,
-        rowGap: 4,
+        justifyContent: "center",
         backgroundColor:
           pressed || hover || selected ? c.surface2 : "transparent",
       })}
     >
-      {rows.map((r, i) => {
-        const hasRoom =
-          r.values.every((v) => v.left !== null) &&
-          (inline || width >= size * (r.values.length === 2 ? 23 : 16));
-        const stacked =
-          !inline && width > 0 && width < size * 17 && r.values.length > 1;
+      <SummaryContent
+        rows={rows}
+        inline={inline}
+        available={Math.max(0, width - 16)}
+        size={size}
+        colors={c}
+      />
+    </Pressable>
+  );
+}
+
+type ContentProps = {
+  rows: Line[];
+  inline: boolean;
+  available: number;
+  size: number;
+  colors: PluginSidebarItemProps["theme"]["colors"];
+};
+
+function SummaryContent(props: ContentProps) {
+  const { rows, inline, size, available, colors } = props;
+  const labels = measureLabels(rows, inline);
+  // Measure using the same font and tabular digits as the visible values.
+  const [metrics, setMetrics] = useState<Widths>(new Map());
+  const ids = new Set(labels.map((label) => size + ":" + label));
+  const measured = labels.every((label) => metrics.has(size + ":" + label));
+  const widths = new Map(
+    labels.map((label) => [label, metrics.get(size + ":" + label) ?? 0]),
+  );
+  const text = {
+    fontSize: size,
+    color: colors.foreground,
+    fontVariant: ["tabular-nums"] as ["tabular-nums"],
+  };
+  return (
+    <>
+      <View
+        pointerEvents="none"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        aria-hidden
+        style={{
+          position: "absolute",
+          opacity: 0,
+          height: 0,
+          overflow: "hidden",
+          width: "100%",
+        }}
+      >
+        <View style={{ width: 10000, alignItems: "flex-start" }}>
+          {labels.map((label) => {
+            const id = size + ":" + label;
+            return (
+              <Text
+                key={id}
+                style={text}
+                onLayout={(e) => {
+                  const w = e.nativeEvent.layout.width;
+                  if (!w) return;
+                  setMetrics((old) => {
+                    if (old.get(id) === w) return old;
+                    const next = new Map([...old].filter(([k]) => ids.has(k)));
+                    next.set(id, w);
+                    return next;
+                  });
+                }}
+              >
+                {label}
+              </Text>
+            );
+          })}
+        </View>
+      </View>
+      {inline ? (
+        <Inline
+          {...props}
+          widths={widths}
+          available={measured ? available : 0}
+        />
+      ) : (
+        <Rows {...props} widths={widths} />
+      )}
+    </>
+  );
+}
+
+function Inline({
+  rows,
+  available,
+  widths,
+  size,
+  colors: c,
+}: ContentProps & { widths: Widths }) {
+  const { mode, track } = inlineLayout(rows, widths, available);
+  const wrap = mode === "wrapped";
+  const text = {
+    fontSize: size,
+    color: c.foreground,
+    fontVariant: ["tabular-nums"] as ["tabular-nums"],
+  };
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        flexWrap: "wrap",
+        alignItems: "center",
+        columnGap: poolGap,
+        rowGap: 4,
+      }}
+    >
+      {rows.map((row, i) => {
+        const name = inlineName(row);
         return (
           <View
             key={i}
             style={{
+              flexDirection: "row",
+              alignItems: "center",
               maxWidth: "100%",
-              ...(inline ? { flexGrow: 1, flexWrap: "wrap" as const } : {}),
-              flexDirection: stacked ? "column" : "row",
-              alignItems: stacked ? "stretch" : "center",
-              gap: stacked ? 2 : 6,
+              flexWrap: wrap ? "wrap" : "nowrap",
+              gap: iconGap,
             }}
           >
-            <Text
-              style={{
-                fontSize: size,
-                color: c.foreground,
-                flexShrink: 1,
-                maxWidth: "100%",
-                ...(!inline && !stacked ? { flexBasis: 0, flexGrow: 1 } : {}),
-              }}
-            >
-              {r.name}
-            </Text>
             <View
               style={{
                 flexDirection: "row",
                 alignItems: "center",
-                gap: inline ? 6 : 9,
+                gap: 4,
                 maxWidth: "100%",
-                ...(inline
-                  ? { flexGrow: 1, flexWrap: "wrap" as const }
-                  : hasRoom
-                    ? { width: "56%" as const }
-                    : { justifyContent: "flex-end" }),
               }}
             >
-              {r.values.map((v, j) => (
+              {row.icon ? (
+                <Icon
+                  icon={{ svg: row.icon }}
+                  size={iconSize}
+                  color={c.foreground}
+                />
+              ) : row.provider ? (
+                <ProviderIcon
+                  provider={row.provider}
+                  size={iconSize}
+                  color={c.foreground}
+                />
+              ) : null}
+              {!!name && <Text style={[text, { flexShrink: 1 }]}>{name}</Text>}
+            </View>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: valueGap,
+                flexWrap: wrap ? "wrap" : "nowrap",
+                maxWidth: "100%",
+              }}
+            >
+              {row.values.map((v, j) => {
+                const label = period(v.label, row.values.length, mode);
+                return (
+                  <View
+                    key={j}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: meterGap,
+                    }}
+                  >
+                    {track > 0 && v.left !== null && (
+                      <Meter left={v.left} color={c.foreground} width={track} />
+                    )}
+                    <Text style={text}>
+                      {percent(v.left)}
+                      {!!label && (
+                        <Text style={{ color: c.foregroundMuted }}>
+                          {" " + label}
+                        </Text>
+                      )}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function Rows({
+  rows,
+  widths,
+  available,
+  size,
+  colors: c,
+}: ContentProps & { widths: Widths }) {
+  const { area, stacked, number, unit, showMeters } = rowLayout(
+    rows,
+    widths,
+    available,
+  );
+  return (
+    <View style={{ gap: 4 }}>
+      {rows.map((row, i) => (
+        <View
+          key={i}
+          style={{
+            flexDirection: stacked ? "column" : "row",
+            alignItems: stacked ? "stretch" : "center",
+            gap: stacked ? 2 : 6,
+          }}
+        >
+          <Text
+            style={{
+              fontSize: size,
+              color: c.foreground,
+              ...(!stacked ? { flex: 1 } : {}),
+            }}
+          >
+            {row.name}
+          </Text>
+          <View
+            style={{
+              width: area,
+              flexDirection: "row",
+              gap: valueGap,
+              flexWrap: "wrap",
+              justifyContent: "flex-end",
+            }}
+          >
+            {row.values.map((v, j) => {
+              const slot = Math.floor(
+                (area - valueGap * (row.values.length - 1)) / row.values.length,
+              );
+              const meter = slot - number - (v.label ? unit + 4 : 0) - meterGap;
+              return (
                 <View
                   key={j}
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
                     gap: 4,
-                    maxWidth: "100%",
-                    ...(inline ? { flexGrow: 1 } : hasRoom ? { flex: 1 } : {}),
+                    justifyContent: "flex-end",
+                    width: Math.min(area, Math.max(slot, number + unit + 4)),
                   }}
                 >
-                  {hasRoom && v.left !== null && (
-                    <Meter
-                      key={inline ? "inline" : "row"}
-                      left={v.left}
-                      color={c.foreground}
-                      limit={inline ? size * 2 : undefined}
-                    />
-                  )}
+                  {v.left !== null &&
+                    meter > 0 &&
+                    (showMeters || row.values.length === 1) && (
+                      <Meter width={meter} left={v.left} color={c.foreground} />
+                    )}
                   <Text
                     style={{
-                      flexShrink: 1,
+                      minWidth: number,
                       fontSize: size,
-                      fontVariant: ["tabular-nums"],
                       color: c.foreground,
+                      fontVariant: ["tabular-nums"],
+                      textAlign: "right",
                     }}
                   >
                     {percent(v.left)}
-                    <Text style={{ color: c.foregroundMuted }}>
-                      {v.label ? " " + v.label : ""}
-                    </Text>
                   </Text>
+                  {!!v.label && (
+                    <Text
+                      style={{
+                        width: unit,
+                        fontSize: size,
+                        color: c.foregroundMuted,
+                      }}
+                    >
+                      {v.label}
+                    </Text>
+                  )}
                 </View>
-              ))}
-            </View>
+              );
+            })}
           </View>
-        );
-      })}
-    </Pressable>
+        </View>
+      ))}
+    </View>
   );
 }
 
-// The text determines line breaks. A track grows into spare space only,
-// and a few leftover pixels should not look like a status dot.
 function Meter({
   left,
   color,
-  limit,
+  width,
 }: {
   left: number;
   color: string;
-  limit?: number;
+  width: number;
 }) {
-  const [fits, setFits] = useState(false);
   return (
-    <View
-      onLayout={
-        limit
-          ? (e) => setFits(e.nativeEvent.layout.width >= limit / 2)
-          : undefined
-      }
-      style={{
-        flexBasis: 0,
-        flexGrow: 1,
-        maxWidth: limit,
-        height: 6,
-        borderRadius: 3,
-        overflow: "hidden",
-        opacity: !limit || fits ? 1 : 0,
-      }}
-    >
+    <View style={{ width, height: 6, borderRadius: 3, overflow: "hidden" }}>
       <View
         style={{
           position: "absolute",

@@ -2,7 +2,13 @@ import { FIVE, WEEK, fresh, type ViewData } from "../shared/report";
 import { project } from "./project";
 
 export type Reading = { label: string; left: number | null };
-export type Line = { name: string; values: Reading[] };
+export type Line = {
+  name: string;
+  values: Reading[];
+  icon?: string;
+  provider?: string;
+  qualifier?: string;
+};
 
 export function percent(value: number | null) {
   if (value === null) return "—";
@@ -36,6 +42,16 @@ export function summary(data: ViewData, now: number): Line[] {
       };
     };
     const rows: Line[] = [];
+    const account = card.name.match(/ #(\d+)$/)?.[0].trim() ?? "";
+    function add(values: Reading[], pool = "") {
+      rows.push({
+        name: pool ? card.name + " · " + pool : card.name,
+        values,
+        icon: card.icon,
+        provider: card.source.startsWith("source-") ? undefined : card.source,
+        qualifier: [account, pool].filter(Boolean).join(" "),
+      });
+    }
     const used = new Set<(typeof card.windows)[number]>();
     if (card.source === "antigravity") {
       for (const [prefix, label] of [
@@ -53,10 +69,7 @@ export function summary(data: ViewData, now: number): Line[] {
           )
         ) {
           group.forEach((m) => used.add(m));
-          rows.push({
-            name: card.name + " · " + label,
-            values: group.map(read),
-          });
+          add(group.map(read), label);
         }
       }
     }
@@ -71,18 +84,14 @@ export function summary(data: ViewData, now: number): Line[] {
     ) {
       const pair = [...short, ...week];
       pair.forEach((m) => used.add(m));
-      rows.push({ name: card.name, values: pair.map(read) });
+      add(pair.map(read));
     }
     for (const m of rest) {
       if (used.has(m)) continue;
       const v = read(m);
-      rows.push({
-        name: card.name + " · " + m.label,
-        values: [{ ...v, label: v.label === m.label ? "" : v.label }],
-      });
+      add([{ ...v, label: v.label === m.label ? "" : v.label }], m.label);
     }
-    if (!rows.length)
-      rows.push({ name: card.name, values: [{ label: "", left: null }] });
+    if (!rows.length) add([{ label: "", left: null }]);
     return rows;
   });
 }

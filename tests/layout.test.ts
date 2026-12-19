@@ -1,0 +1,109 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  inlineLayout,
+  inlineName,
+  measureLabels,
+  rowLayout,
+  period,
+} from "../client/layout";
+import { summary, type Line } from "../client/summary";
+import { collect } from "../server/collect";
+import { FIVE, WEEK } from "../shared/report";
+
+const lines: Line[] = [
+  {
+    name: "Alpha",
+    provider: "alpha",
+    values: [
+      { left: 8, label: "5h" },
+      { left: 50, label: "1w" },
+    ],
+  },
+  { name: "Beta", provider: "beta", values: [{ left: 100, label: "1w" }] },
+];
+const measured = new Map([
+  ["8%", 18.5],
+  ["50%", 26],
+  ["100%", 34],
+  [" 5h", 18],
+  [" 1w", 20],
+  ["5h", 14],
+  ["1w", 16],
+] as const);
+
+test("the whole entry advances through wrap, values, compact labels, full labels and equal meters", () => {
+  // 139px for the two icons, their values and gaps. Reserve 1px for rounding.
+  const layout = (width: number) => inlineLayout(lines, measured, width);
+  assert.equal(layout(139).mode, "wrapped");
+  assert.equal(layout(140).mode, "values");
+  assert.equal(layout(160).mode, "compact");
+  assert.equal(layout(198).mode, "labels");
+  assert.equal(layout(257).track, 0);
+  assert.deepEqual(layout(258), { mode: "meters", track: 16 });
+  assert.deepEqual(layout(291), { mode: "meters", track: 27 });
+  assert.equal(period("1w", 2, "compact"), "");
+  assert.equal(period("1w", 1, "compact"), "1w");
+  assert.equal(period("1w", 1, "wrapped"), "");
+});
+
+test("row layout reserves 100% even for 8%, accommodates decimals and aligns tracks", () => {
+  const onlyPair = lines.slice(0, 1);
+  const layout = rowLayout(lines, measured, 303);
+  assert.deepEqual(rowLayout(onlyPair, measured, 303), layout);
+  assert.equal(layout.number, 34);
+  assert.equal(layout.unit, 16);
+  assert.equal(layout.area % 2, 0);
+  assert.equal(layout.showMeters, true);
+  assert.equal(rowLayout(lines, measured, 175).stacked, true);
+  const decimals: Line[] = [
+    { name: "D", values: [{ left: 99.99, label: "5h" }] },
+  ];
+  const widths = new Map<string, number>(measured);
+  widths.set(">99.9%", 45.5);
+  assert.equal(rowLayout([...lines, ...decimals], widths, 303).number, 46);
+  assert(measureLabels(onlyPair, false).includes("100%"));
+});
+
+test("inline icons keep account numbers, multi-pool names and unknown text fallbacks", () => {
+  const now = Date.UTC(2035, 1, 1);
+  const entry = (id: string, sourceId: string, windows: object[] = []) => ({
+    id,
+    sourceId,
+    sourceLabel: sourceId,
+    report: {
+      status: "available",
+      windows,
+      observedAt: new Date(now).toISOString(),
+    },
+  });
+  const data = collect(
+    [
+      entry("a", "codex"),
+      entry("b", "codex"),
+      entry("c", "antigravity", [
+        { id: "gemini-5h", durationSeconds: FIVE },
+        { id: "3p-weekly", durationSeconds: WEEK },
+      ]),
+      entry("d", "other"),
+      {
+        ...entry("e", "svg"),
+        icon: '<svg viewBox="0 0 16 16"><circle r="5"/></svg>',
+      },
+    ],
+    {},
+    now,
+  );
+  const rows = summary(data, now);
+  assert.deepEqual(rows.map(inlineName), [
+    "#1",
+    "#2",
+    "Gemini",
+    "3P",
+    "other",
+    "",
+  ]);
+  assert.equal(rows[0].name, "codex #1");
+  assert.equal(rows[2].name, "antigravity · Gemini");
+  assert.equal(inlineLayout(rows, new Map(), 600).track, 0);
+});

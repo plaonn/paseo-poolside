@@ -17,13 +17,13 @@ export default function contribute(client: PluginClientContext) {
   });
   const header = client.addSidebarHeaderItem({
     id: "poolside-header",
-    title: "Poolside · Plugins",
+    title: "Poolside (Header)",
     Component: SummaryBar,
   });
   // Retain the v0.1 footer ID so existing visibility preferences still apply.
   const footer = client.addSidebarFooterItem({
     id: "poolside",
-    title: "Poolside · Footer",
+    title: "Poolside (Footer)",
     Component: SummaryBar,
   });
   return () => {

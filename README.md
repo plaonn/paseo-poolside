@@ -11,11 +11,13 @@ paseo plugin install github:plaonn/paseo-poolside
 paseo plugin ls poolside
 ```
 
-Allow Poolside in the app. Choose **Poolside · Plugins** for the top of the sidebar or **Poolside · Footer** for the bottom on wide layouts. Settings → Sidebar controls each entry independently on each device. Both entries can be visible together. Poolside leaves the built-in Usage row and its settings alone.
+Allow Poolside in the app. Choose **Poolside (Header)** for the top of the sidebar or **Poolside (Footer)** for the bottom on wide layouts. Settings → Sidebar controls each entry independently on each device. Both entries can be visible together. Poolside leaves the built-in Usage row and its settings alone.
 
 ## Sidebar layout
 
-By default each pool gets a row. Its 5h and 1w readings share the row. A single period uses the entire meter area. Enable **One-line summary** in **Settings → Plugins → Poolside** to fit multiple pools on a line. Names and percentages come first. Bars use spare space, and pools wrap when needed.
+By default each pool gets a row. The 5h and 1w columns share track widths and align the percentages on the right. A single period uses the entire meter area.
+
+Enable **One-line summary** in **Settings → Plugins → Poolside** to show provider icons. Short names distinguish pools such as Gemini and 3P. Sources without a known icon keep their names. Poolside measures the whole entry before showing bars. As space shrinks it drops all bars together, then period labels on pairs, then the remaining period labels. Paired percentages always read 5h first and 1w second. Pools wrap as needed, with no line limit. Open the summary for full names and periods.
 
 Paseo saves this option on the host and shares it across both entries and connected clients. Each device still controls entry visibility in **Settings → Sidebar**.
 
