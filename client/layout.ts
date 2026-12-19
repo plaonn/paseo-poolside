@@ -3,14 +3,22 @@ import { percent, type Line } from "./summary";
 export const iconSize = 14;
 export const poolGap = 12;
 export const iconGap = 6;
+export const qualifierGap = 4;
 export const valueGap = 8;
 export const meterGap = 4;
 export const minMeter = 16;
 export type Mode = "meters" | "labels" | "compact" | "values" | "wrapped";
 export type Widths = ReadonlyMap<string, number>;
 
-export function inlineName(row: Line) {
+export function poolName(row: Line) {
   return row.icon || row.provider ? row.qualifier || "" : row.name;
+}
+
+function identityWidth(row: Line, widths: Widths) {
+  const name = poolName(row);
+  const label = Math.ceil(widths.get(name) ?? 0);
+  if (!row.icon && !row.provider) return label;
+  return iconSize + (name ? qualifierGap + label : 0);
 }
 
 export function period(label: string, count: number, mode: Mode) {
@@ -23,7 +31,7 @@ export function period(label: string, count: number, mode: Mode) {
 export function measureLabels(rows: Line[], inline: boolean) {
   const labels = new Set<string>(inline ? [] : ["100%", "5h", "1w"]);
   for (const row of rows) {
-    if (inline) labels.add(inlineName(row));
+    labels.add(poolName(row));
     for (const v of row.values) {
       labels.add(percent(v.left));
       labels.add(inline ? " " + v.label : v.label);
@@ -44,9 +52,7 @@ export function inlineLayout(rows: Line[], widths: Widths, available: number) {
     compact = 0,
     meters = 0;
   for (const row of rows) {
-    const name = inlineName(row);
-    if (row.icon || row.provider) values += iconSize + (name ? 4 : 0);
-    values += width(name) + iconGap;
+    values += identityWidth(row, widths) + iconGap;
     row.values.forEach((v, i) => {
       values += (i ? valueGap : 0) + width(percent(v.left));
       const labelWidth = width(" " + v.label);
@@ -79,8 +85,15 @@ export function rowLayout(rows: Line[], widths: Widths, available: number) {
   const count = rows.some((r) => r.values.length === 2) ? 2 : 1;
   const text = number + 4 + unit;
   const minimum = count * text + (count - 1) * valueGap;
-  const stacked = available < minimum + 64;
-  const target = stacked ? available : Math.max(minimum, available * 0.56);
+  // Reserve one shared label column, even for icon-only rows. Keep text
+  // readable on narrow screens by moving the readings below the identity.
+  const identity = Math.max(
+    0,
+    ...rows.map((row) => identityWidth(row, widths)),
+  );
+  const remaining = available - identity - iconGap;
+  const stacked = remaining < minimum + count * (meterGap + minMeter);
+  const target = stacked ? available : remaining;
   const area = Math.floor(target / count) * count;
   const slot = Math.floor((area - (count - 1) * valueGap) / count);
   return {

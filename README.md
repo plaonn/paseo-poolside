@@ -15,9 +15,11 @@ Allow Poolside in the app. Choose **Poolside (Header)** for the top of the sideb
 
 ## Sidebar layout
 
-By default each pool gets a row. The 5h and 1w columns share track widths and align the percentages on the right. A single period uses the entire meter area.
+Both layouts use provider icons. Short labels distinguish pools such as Gemini and 3P, and numbers distinguish multiple accounts. Sources without a known icon keep their names.
 
-Enable **One-line summary** in **Settings → Plugins → Poolside** to show provider icons. Short names distinguish pools such as Gemini and 3P. Sources without a known icon keep their names. Poolside measures the whole entry before showing bars. As space shrinks it drops all bars together, then period labels on pairs, then the remaining period labels. Paired percentages always read 5h first and 1w second. Pools wrap as needed, with no line limit. Open the summary for full names and periods.
+By default each pool gets a row. The longest icon and label combination sets the first column width. The 5h and 1w meters share the remaining space equally, with percentages aligned on the right. A single period uses the entire meter area.
+
+Enable **One-line summary** in **Settings → Plugins → Poolside** to fit multiple pools on a line. Poolside measures the whole entry before showing bars. As space shrinks it drops all bars together, then period labels on pairs, then the remaining period labels. Paired percentages always read 5h first and 1w second. Pools wrap as needed, with no line limit. Open the summary for full names and periods.
 
 Paseo saves this option on the host and shares it across both entries and connected clients. Each device still controls entry visibility in **Settings → Sidebar**.
 

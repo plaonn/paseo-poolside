@@ -10,12 +10,13 @@ import { readView, type ViewData } from "../shared/report";
 import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
   inlineLayout,
-  inlineName,
+  poolName,
   rowLayout,
   measureLabels,
   period,
   iconSize,
   iconGap,
+  qualifierGap,
   poolGap,
   valueGap,
   meterGap,
@@ -178,6 +179,46 @@ function SummaryContent(props: ContentProps) {
   );
 }
 
+function PoolIdentity({
+  row,
+  size,
+  color,
+}: {
+  row: Line;
+  size: number;
+  color: string;
+}) {
+  const name = poolName(row);
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: qualifierGap,
+        maxWidth: "100%",
+      }}
+    >
+      {row.icon ? (
+        <Icon icon={{ svg: row.icon }} size={iconSize} color={color} />
+      ) : row.provider ? (
+        <ProviderIcon provider={row.provider} size={iconSize} color={color} />
+      ) : null}
+      {!!name && (
+        <Text
+          style={{
+            fontSize: size,
+            color,
+            fontVariant: ["tabular-nums"],
+            flexShrink: 1,
+          }}
+        >
+          {name}
+        </Text>
+      )}
+    </View>
+  );
+}
+
 function Inline({
   rows,
   available,
@@ -203,7 +244,6 @@ function Inline({
       }}
     >
       {rows.map((row, i) => {
-        const name = inlineName(row);
         return (
           <View
             key={i}
@@ -215,29 +255,7 @@ function Inline({
               gap: iconGap,
             }}
           >
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4,
-                maxWidth: "100%",
-              }}
-            >
-              {row.icon ? (
-                <Icon
-                  icon={{ svg: row.icon }}
-                  size={iconSize}
-                  color={c.foreground}
-                />
-              ) : row.provider ? (
-                <ProviderIcon
-                  provider={row.provider}
-                  size={iconSize}
-                  color={c.foreground}
-                />
-              ) : null}
-              {!!name && <Text style={[text, { flexShrink: 1 }]}>{name}</Text>}
-            </View>
+            <PoolIdentity row={row} size={size} color={c.foreground} />
             <View
               style={{
                 flexDirection: "row",
@@ -300,18 +318,12 @@ function Rows({
           style={{
             flexDirection: stacked ? "column" : "row",
             alignItems: stacked ? "stretch" : "center",
-            gap: stacked ? 2 : 6,
+            gap: stacked ? 2 : iconGap,
           }}
         >
-          <Text
-            style={{
-              fontSize: size,
-              color: c.foreground,
-              ...(!stacked ? { flex: 1 } : {}),
-            }}
-          >
-            {row.name}
-          </Text>
+          <View style={stacked ? undefined : { flex: 1 }}>
+            <PoolIdentity row={row} size={size} color={c.foreground} />
+          </View>
           <View
             style={{
               width: area,

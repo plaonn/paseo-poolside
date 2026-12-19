@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   inlineLayout,
-  inlineName,
+  poolName,
   measureLabels,
   rowLayout,
   period,
@@ -65,7 +65,7 @@ test("row layout reserves 100% even for 8%, accommodates decimals and aligns tra
   assert(measureLabels(onlyPair, false).includes("100%"));
 });
 
-test("inline icons keep account numbers, multi-pool names and unknown text fallbacks", () => {
+test("both layouts keep account numbers, multi-pool names and unknown text fallbacks", () => {
   const now = Date.UTC(2035, 1, 1);
   const entry = (id: string, sourceId: string, windows: object[] = []) => ({
     id,
@@ -95,7 +95,7 @@ test("inline icons keep account numbers, multi-pool names and unknown text fallb
     now,
   );
   const rows = summary(data, now);
-  assert.deepEqual(rows.map(inlineName), [
+  assert.deepEqual(rows.map(poolName), [
     "#1",
     "#2",
     "Gemini",
@@ -106,4 +106,37 @@ test("inline icons keep account numbers, multi-pool names and unknown text fallb
   assert.equal(rows[0].name, "codex #1");
   assert.equal(rows[2].name, "antigravity · Gemini");
   assert.equal(inlineLayout(rows, new Map(), 600).track, 0);
+});
+
+test("pool rows reserve only the widest rendered identity and give all remaining space to the readings", () => {
+  const widths = new Map<string, number>(measured);
+  widths.set("Gemini", 38.3);
+  widths.set("3P", 15);
+  widths.set("Other", 75.5);
+  const pools = [
+    ...lines,
+    { ...lines[0], qualifier: "Gemini" },
+    { ...lines[0], qualifier: "3P" },
+  ];
+  const labels = measureLabels(pools, false);
+  assert(labels.includes("Gemini") && labels.includes("3P"));
+  assert(!labels.includes("Alpha"));
+  // 14px icon + 4px gap + 39px text + 6px before the meters.
+  assert.equal(rowLayout(pools, widths, 303).area, 240);
+  assert.equal(rowLayout(pools.toReversed(), widths, 403).area, 340);
+  assert.equal(rowLayout(lines, widths, 304).area, 284);
+  const fallback = { name: "Other", values: lines[1].values };
+  assert.equal(rowLayout([...pools, fallback], widths, 304).area, 222);
+  assert.equal(rowLayout([fallback], widths, 305).area, 223);
+});
+
+test("a long fallback label can stack without squeezing the readings", () => {
+  const widths = new Map<string, number>(measured);
+  widths.set("Long provider", 185);
+  const rows = [...lines, { name: "Long provider", values: lines[0].values }];
+  const narrow = rowLayout(rows, widths, 300);
+  assert.equal(narrow.stacked, true);
+  assert.equal(narrow.area, 300);
+  assert.equal(narrow.showMeters, true);
+  assert.equal(rowLayout(rows, widths, 480).stacked, false);
 });
