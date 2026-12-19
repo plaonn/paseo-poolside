@@ -18,7 +18,7 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 18px 16px 32px;
+    padding: 0 20px 20px;
     background: var(--bg);
     color: var(--fg);
     font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
@@ -28,8 +28,7 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   header, .card-head, .card-title, .actions, .foot {
     display: flex; align-items: center; gap: 8px;
   }
-  header { justify-content: space-between; margin-bottom: 14px; }
-  h1 { font-size: 16px; font-weight: 600; margin: 0; }
+  header { justify-content: space-between; padding: 5px 0; }
   #meta { font-size: 12.5px; color: var(--dim); }
   .card {
     background: var(--card); border: 1px solid var(--border);
@@ -185,16 +184,13 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
     .stale-body { border-top-color: CanvasText; }
   }
   @media (max-width: 420px) {
-    body { padding: 12px; }
+    body { padding: 0 12px 12px; }
     .card { padding: 12px; }
     .grip { margin-left: -12px; width: 22px; }
   }
 </style>
 <header>
-  <div>
-    <h1 id="title">Usage</h1>
-    <div id="meta">Loading…</div>
-  </div>
+  <div id="meta" role="status">Loading…</div>
   <div class="actions"></div>
 </header>
 <div id="app"></div>
@@ -219,7 +215,9 @@ document.addEventListener("click", ev => {
   if (!ev.target.closest(".has-pool-popup")) closePoolPopups();
 });
 document.addEventListener("keydown", ev => {
-  if (ev.key === "Escape") closePoolPopups();
+  if (ev.key !== "Escape" || ev.repeat) return;
+  if (openPools.size) closePoolPopups();
+  else if (!dragging) window.parent.postMessage("close", "*");
 });
 
 const T = IS_KO ? {
@@ -324,7 +322,6 @@ const T = IS_KO ? {
 
 document.documentElement.lang = T.lang;
 document.title = T.title;
-document.getElementById("title").textContent = T.title;
 document.getElementById("meta").textContent = T.loading;
 const num = v => typeof v === "number" && Number.isFinite(v);
 const r1 = v => String(Math.round(v * 10) / 10);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { dashboard } from "../client/dashboard";
 import { project } from "../client/project";
 import { collect } from "../server/collect";
@@ -99,6 +100,34 @@ test("frame has no activity chips, sample captions, direct fetch or browser pers
   assert.match(dashboard, /function activityMeter/);
   assert.match(dashboard, /function poolDetails/);
   assert.match(dashboard, /key === "Enter"/);
-  assert.match(dashboard, /key === "Escape"/);
   assert.deepEqual(project(collect([], {}, now))?.accounts, []);
+});
+
+test("Escape dismisses an expanded meter before closing the usage dialog", () => {
+  const script = dashboard.split("<script>")[1].split("const T =")[0];
+  const messages: unknown[] = [];
+  const context = {
+    navigator: { language: "en" },
+    document: {
+      addEventListener(event: string, handler: typeof keydown) {
+        if (event === "keydown") keydown = handler;
+      },
+      querySelectorAll: () => [],
+    },
+    window: {
+      parent: { postMessage: (value: unknown) => messages.push(value) },
+    },
+    dragging: false,
+  };
+  let keydown!: (event: { key: string; repeat?: boolean }) => void;
+  runInNewContext(script + 'openPools.add("weekly");', context);
+  keydown({ key: "Escape" });
+  keydown({ key: "Escape", repeat: true });
+  keydown({ key: "Enter" });
+  context.dragging = true;
+  keydown({ key: "Escape" });
+  assert.deepEqual(messages, []);
+  context.dragging = false;
+  keydown({ key: "Escape" });
+  assert.deepEqual(messages, ["close"]);
 });

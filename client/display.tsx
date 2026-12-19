@@ -15,6 +15,7 @@ import { display } from "../shared/display";
 export const messages = defineTranslations({
   resources: {
     en: {
+      usage: "Usage",
       title: "Summary bar",
       inline: "One-line summary",
       loading: "Loading…",
@@ -22,6 +23,7 @@ export const messages = defineTranslations({
       hint: "Show pools side by side when they fit. Applies to both sidebar entries on this host.",
     },
     ko: {
+      usage: "사용량",
       title: "요약 바",
       inline: "한 줄 요약",
       loading: "불러오는 중…",

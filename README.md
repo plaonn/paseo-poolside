@@ -13,6 +13,8 @@ paseo plugin ls poolside
 
 Allow Poolside in the app. Choose **Poolside (Header)** for the top of the sidebar or **Poolside (Footer)** for the bottom on wide layouts. Settings → Sidebar controls each entry independently on each device. Both entries can be visible together. Poolside leaves the built-in Usage row and its settings alone.
 
+Select either summary to open usage over the current workspace. Paseo shows a centered dialog on wide screens and a bottom sheet on narrow screens. Close it with the × button or tap outside. With keyboard focus in the dashboard, Escape closes an expanded meter first, then the dialog.
+
 ## Sidebar layout
 
 Both layouts use provider icons. Short labels distinguish pools such as Gemini and 3P, and numbers distinguish multiple accounts. Sources without a known icon keep their names.

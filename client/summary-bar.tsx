@@ -28,9 +28,12 @@ import { summary, readingText, type Line } from "./summary";
 export function SummaryBar({
   theme,
   host,
-  openScreen,
-  currentScreen,
-}: PluginSidebarItemProps) {
+  selected,
+  onPress,
+}: Pick<PluginSidebarItemProps, "host" | "theme"> & {
+  selected: boolean;
+  onPress: () => void;
+}) {
   const selection = useSettings(pins);
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
@@ -82,7 +85,6 @@ export function SummaryBar({
     !empty && settings.status === "ready" && settings.values.inline;
   const c = theme.colors,
     size = theme.fontSize?.sm ?? 12;
-  const selected = currentScreen?.screenId === "usage";
   const description = rows
     .map(
       (r) =>
@@ -97,7 +99,8 @@ export function SummaryBar({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={empty ? "Poolside · —" : "Poolside · " + description}
-      onPress={() => openScreen({ screenId: "usage" })}
+      onPress={onPress}
+      accessibilityState={{ expanded: selected }}
       onHoverIn={() => setHover(true)}
       onHoverOut={() => setHover(false)}
       style={({ pressed }) => ({

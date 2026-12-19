@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   useRpc,
   useSettings,
-  type PluginScreenProps,
+  type PluginHostProps,
 } from "@getpaseo/plugin/client";
 import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
 import {
@@ -19,8 +19,11 @@ import { dashboard } from "./dashboard";
 import { project } from "./project";
 import { changes } from "./changes";
 
-type Props = PluginScreenProps & { openSettings: () => void };
-function Usage({ theme, host, openSettings }: Props) {
+type Props = Pick<PluginHostProps, "host" | "theme"> & {
+  close: () => void;
+  openSettings: () => void;
+};
+export function Panel({ theme, host, openSettings, close }: Props) {
   const frame = useRef<HtmlFrameHandle>(null);
   const read = useRpc(readView),
     save = useRpc(saveOrder),
@@ -74,6 +77,10 @@ function Usage({ theme, host, openSettings }: Props) {
   async function message(input: unknown) {
     if (input === "ready") {
       setReady(true);
+      return;
+    }
+    if (input === "close") {
+      close();
       return;
     }
     if (input === "settings") {
@@ -140,7 +147,4 @@ function Usage({ theme, host, openSettings }: Props) {
       onMessage={message}
     />
   );
-}
-export function Panel(props: Props) {
-  return <Usage key={props.host.id} {...props} />;
 }
