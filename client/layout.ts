@@ -148,16 +148,44 @@ function evaluate(
   };
 }
 
+export function rowLabels(rows: Line[]) {
+  const labels = new Set(rows.map(poolName));
+  for (const { values } of rows) {
+    for (const v of values) {
+      if (!v.amount) labels.add(readingText(v));
+      if (v.label) labels.add(v.label);
+    }
+  }
+  labels.delete("");
+  return [...labels];
+}
+
 // Shared minimums in type-relative units. Text keeps its intrinsic width
 // when a font, accessibility scale or longer label needs more room.
-export function rowSlots(rows: Line[], size: number) {
-  const named = rows.some((row) => poolName(row) !== "");
-  const bounds = rows.some((row) =>
-    row.values.some((v) => v.pct !== null && /^[<>]/.test(readingText(v))),
+export function rowSlots(rows: Line[], size: number, widths?: Widths) {
+  const names = rows.map(poolName).filter(Boolean);
+  const width = (s: string) => Math.ceil(widths?.get(s) ?? 0);
+  const values = rows.flatMap((row) => row.values);
+  const bounds = values.some(
+    (v) => v.pct !== null && /^[<>]/.test(readingText(v))
   );
-  return {
-    identity: named ? iconSize + qualifierGap + size * 3.5 : iconSize,
-    percentage: size * (bounds ? 4.25 : 3.25),
-    period: size * 1.5,
-  };
+  const percentage = Math.max(
+    size * (bounds ? 4.25 : 3.25),
+    ...values.map((v) => (v.amount ? 0 : width(readingText(v))))
+  );
+  const period = Math.max(size * 1.5, ...values.map((v) => width(v.label)));
+  const identity = names.length
+    ? iconSize + qualifierGap + Math.max(size * 2, ...names.map(width))
+    : iconSize;
+  // Yoga's native stretch behavior can resolve an auto basis to the entire
+  // sidebar at both nesting levels. Start each at one complete reading and
+  // distribute only the space left after the identity and gaps.
+  const reading = Math.ceil(minMeter + percentage + period + 2 * meterGap);
+  const flex = {
+    flexBasis: reading,
+    flexGrow: 1,
+    flexShrink: 0,
+    maxWidth: "100%",
+  } as const;
+  return { identity, percentage, period, flex };
 }

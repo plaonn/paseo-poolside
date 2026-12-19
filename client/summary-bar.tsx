@@ -13,6 +13,7 @@ import {
   inlineLayout,
   poolName,
   rowSlots,
+  rowLabels,
   inlineLabels,
   period,
   iconSize,
@@ -133,21 +134,10 @@ export function SummaryBar({
           )}
         </Measured>
       ) : (
-        <Measured
-          size={size}
-          colors={c}
-          labels={[...new Set(rows.map(poolName).filter(Boolean))]}
-        >
-          {(widths, _available, measured) => {
-            // One shared identity column keeps every pool's meters aligned.
-            const names = rows.map((r) => Math.ceil(widths.get(poolName(r)) ?? 0));
-            const identity = !measured
-              ? undefined
-              : rows.some((r) => poolName(r))
-                ? iconSize + qualifierGap + Math.max(...names)
-                : iconSize;
-            return <Rows rows={rows} size={size} colors={c} identity={identity} />;
-          }}
+        <Measured size={size} colors={c} labels={rowLabels(rows)}>
+          {(widths) => (
+            <Rows rows={rows} size={size} colors={c} widths={widths} />
+          )}
         </Measured>
       )}
     </Pressable>
@@ -370,9 +360,9 @@ function Rows({
   rows,
   size,
   colors: c,
-  identity,
-}: ContentProps & { identity?: number }) {
-  const slots = rowSlots(rows, size);
+  widths,
+}: ContentProps & { widths: Widths }) {
+  const slots = rowSlots(rows, size, widths);
   const text = {
     fontSize: size,
     color: c.foreground,
@@ -388,16 +378,14 @@ function Rows({
             opacity: row.retained ? 0.65 : 1,
             flexDirection: "row",
             alignItems: "center",
-            flexWrap: "nowrap",
+            flexWrap: "wrap",
             columnGap: iconGap,
+            rowGap: 2,
           }}
         >
           <View
             style={{
-              flexBasis: identity,
-              flexGrow: 0,
-              flexShrink: 1,
-              minWidth: iconSize + qualifierGap + size * 2,
+              flexBasis: slots.identity,
               maxWidth: "100%",
             }}
           >
@@ -406,9 +394,7 @@ function Rows({
           <View
             style={{
               flexDirection: "row",
-              flexGrow: 1,
-              flexShrink: 0,
-              maxWidth: "100%",
+              ...slots.flex,
               flexWrap: "wrap",
               gap: valueGap,
             }}
@@ -420,8 +406,7 @@ function Rows({
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "flex-end",
-                  flexGrow: 1,
-                  maxWidth: "100%",
+                  ...slots.flex,
                   gap: meterGap,
                 }}
               >

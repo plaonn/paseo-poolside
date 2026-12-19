@@ -21,6 +21,7 @@
     "react-native": "^0.86.3",
     "tsx": "^4",
     "typescript": "^5.9",
+    "yoga-layout": "^3.2.1",
     "zod": "^4"
   }
 }

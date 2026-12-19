@@ -165,7 +165,7 @@ test("per-pool rows share one measured identity column and never measure themsel
   );
   const rows = source.slice(source.indexOf("function Rows("));
   assert.match(rows, /flexWrap: "wrap"/);
-  assert.match(rows, /flexShrink: 0/);
+  assert.equal(rows.match(/\.\.\.slots\.flex\b/g)?.length, 2);
   assert.doesNotMatch(
     rows,
     /onLayout|inlineLabels|numberOfLines|ellipsizeMode|opacity: 0,/,
