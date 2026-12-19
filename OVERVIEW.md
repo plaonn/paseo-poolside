@@ -14,7 +14,7 @@ The server plugin polls the host's Paseo CLI every minute and pairs unambiguous 
 - Requires Paseo `0.21.3` or later on both the daemon host and the app.
 - Requires the `paseo` CLI on the daemon's `PATH` or configured through `PASEO_CLI`.
 - Enable plugins on the target host, then enable **Poolside (Header)**, **Poolside (Footer)**, or both in **Settings → Sidebar** on each device.
-- Configure **Percentages** (**Remaining** or **Used**) and **One-line summary** from the gear menu in the **Poolside** dialog header (saved per host and shared across connected clients). The same menu links to **Plugin settings**.
+- Open the gear menu in the **Poolside** dialog to set **Percentages** (**Remaining** or **Used**). Choose **Plugin settings → Sidebar** to toggle **One-line summary**. Both options are saved per host and shared across connected clients.
 
 ## Capabilities, data access, and limitations
 

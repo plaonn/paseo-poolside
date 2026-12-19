@@ -21,9 +21,9 @@ Both layouts use provider icons. Short labels distinguish pools such as Gemini a
 
 By default each pool gets a row. As the sidebar narrows, Poolside shortens pool names (Gemini → Gem… → G…) while preserving account numbers. It then shrinks the bars, hides them, and finally hides period labels on paired readings (5h first, 1w second). Each step restores as much of the name as fits. Single readings keep their period. If the pair still cannot fit, the readings stack with labels restored and the pool icon aligned to the first reading.
 
-Enable **One-line summary** from the gear menu in the **Poolside** dialog to fit multiple pools on a line. Poolside measures the whole entry before showing bars. As space shrinks it drops all bars together, then period labels on pairs, then the remaining period labels. Paired percentages always read 5h first and 1w second. Pools wrap as needed, with no line limit. Open the summary for full names and periods.
+In the **Poolside** dialog, open the gear menu and choose **Plugin settings**. Under **Sidebar**, enable **One-line summary** to fit multiple pools on a line. Poolside measures the whole entry before showing bars. As space shrinks it drops all bars together, then period labels on pairs, then the remaining period labels. Paired percentages always read 5h first and 1w second. Pools wrap as needed, with no line limit. Open the summary for full names and periods.
 
-Paseo saves these display options (**Percentages** and **One-line summary**) on the host and shares them across both entries, the **Poolside** dialog and connected clients. Percentages default to **Remaining** and can be switched to **Used** without changing built-in Paseo preferences. The same menu also links to **Plugin settings**. Each device still controls entry visibility in **Settings → Sidebar**.
+The gear menu also lets you switch **Percentages** from **Remaining** (default) to **Used** for both the sidebar and the dialog. **One-line summary** applies only to the two sidebar entries. Paseo saves both options on the host and shares them across connected clients. Built-in Paseo preferences are unchanged. Each device still controls entry visibility in **Settings → Sidebar**.
 
 ## Choose sidebar items
 

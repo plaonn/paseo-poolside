@@ -5,11 +5,14 @@ import {
   useSettings,
   useTranslation,
   type PluginSidebarItemProps,
+  type SettingsState,
 } from "@getpaseo/plugin/client";
 import {
   Icon,
   SettingsAction,
+  SettingsCard,
   SettingsRow,
+  SettingsSection,
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { display, type DisplayAs } from "../shared/display";
@@ -25,6 +28,7 @@ export const messages = defineTranslations({
       displayAs: "Percentages",
       remaining: "Remaining",
       used: "Used",
+      sidebar: "Sidebar",
       inline: "One-line summary",
       pluginSettings: "Plugin settings",
       loading: "Loading…",
@@ -40,6 +44,7 @@ export const messages = defineTranslations({
       displayAs: "백분율",
       remaining: "남음",
       used: "사용됨",
+      sidebar: "사이드바",
       inline: "한 줄 요약",
       pluginSettings: "플러그인 설정",
       loading: "불러오는 중…",
@@ -49,9 +54,50 @@ export const messages = defineTranslations({
   },
 });
 
-// Reserved for upcoming plugin settings; display options live in the usage popup.
+function DisplayFeedback({
+  settings,
+  label,
+}: {
+  settings: SettingsState<typeof display.schema>;
+  label: string;
+}) {
+  const { t } = useTranslation(messages);
+  if (settings.status === "loading") return <SettingsRow label={t("loading")} />;
+  return (
+    <SettingsAction
+      label={label}
+      error={settings.status === "ready" ? settings.saveError : settings.error}
+      actionLabel={t("retry")}
+      onPress={() => void settings.reload()}
+    />
+  );
+}
+
 export function DisplaySettings() {
-  return null;
+  const settings = useSettings(display);
+  const { t } = useTranslation(messages);
+  return (
+    <SettingsSection title={t("sidebar")}>
+      <SettingsCard>
+        {settings.status !== "ready" || settings.saveError ? (
+          <DisplayFeedback settings={settings} label={t("inline")} />
+        ) : (
+          <SettingsSwitch
+            label={t("inline")}
+            hint={t("hint")}
+            value={settings.values.inline}
+            disabled={settings.saving}
+            onValueChange={(inline) =>
+              void settings.save(
+                { ...settings.values, inline },
+                settings.revision,
+              )
+            }
+          />
+        )}
+      </SettingsCard>
+    </SettingsSection>
+  );
 }
 
 export function OptionsPopover({
@@ -107,90 +153,68 @@ export function OptionsPopover({
           shadowOffset: { width: 0, height: 6 },
         }}
       >
-        {settings.status === "loading" ? (
-          <SettingsRow label={t("loading")} />
-        ) : !ready || settings.saveError ? (
-          <SettingsAction
-            label={t("options")}
-            error={ready ? settings.saveError : settings.error}
-            actionLabel={t("retry")}
-            onPress={() => void settings.reload()}
-          />
+        {!ready || settings.saveError ? (
+          <DisplayFeedback settings={settings} label={t("options")} />
         ) : (
-          <>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              paddingHorizontal: 16,
+              paddingVertical: 12,
+            }}
+          >
+            <Text
+              style={{
+                color: c.foreground,
+                fontSize: size,
+                fontWeight: "500",
+              }}
+            >
+              {t("displayAs")}
+            </Text>
             <View
               style={{
                 flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 12,
-                paddingHorizontal: 16,
-                paddingVertical: 12,
+                backgroundColor: c.surface0,
+                borderRadius: 7,
+                padding: 2,
+                borderWidth: 1,
+                borderColor: c.border,
               }}
             >
-              <Text
-                style={{
-                  color: c.foreground,
-                  fontSize: size,
-                  fontWeight: "500",
-                }}
-              >
-                {t("displayAs")}
-              </Text>
-              <View
-                style={{
-                  flexDirection: "row",
-                  backgroundColor: c.surface0,
-                  borderRadius: 7,
-                  padding: 2,
-                  borderWidth: 1,
-                  borderColor: c.border,
-                }}
-              >
-                {(["remaining", "used"] as const).map((opt) => {
-                  const selected = settings.values.displayAs === opt;
-                  return (
-                    <Pressable
-                      key={opt}
-                      accessibilityRole="radio"
-                      accessibilityState={{ selected }}
-                      disabled={settings.saving}
-                      onPress={() => saveDisplayAs(opt)}
+              {(["remaining", "used"] as const).map((opt) => {
+                const selected = settings.values.displayAs === opt;
+                return (
+                  <Pressable
+                    key={opt}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    disabled={settings.saving}
+                    onPress={() => saveDisplayAs(opt)}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 4,
+                      borderRadius: 5,
+                      backgroundColor: selected ? c.surface2 : "transparent",
+                    }}
+                  >
+                    <Text
                       style={{
-                        paddingHorizontal: 10,
-                        paddingVertical: 4,
-                        borderRadius: 5,
-                        backgroundColor: selected ? c.surface2 : "transparent",
+                        fontSize: size - 1,
+                        fontWeight: selected ? "600" : "400",
+                        color: selected ? c.foreground : c.foregroundMuted,
                       }}
                     >
-                      <Text
-                        style={{
-                          fontSize: size - 1,
-                          fontWeight: selected ? "600" : "400",
-                          color: selected ? c.foreground : c.foregroundMuted,
-                        }}
-                      >
-                        {t(opt)}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+                      {t(opt)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
-            <View style={{ height: 1, backgroundColor: c.border }} />
-            <SettingsSwitch
-              label={t("inline")}
-              hint={t("hint")}
-              value={settings.values.inline}
-              disabled={settings.saving}
-              onValueChange={(inline) =>
-                void settings.save(
-                  { ...settings.values, inline },
-                  settings.revision,
-                )
-              }
-            />
-          </>
+          </View>
         )}
         <View style={{ height: 1, backgroundColor: c.border }} />
         <Pressable
