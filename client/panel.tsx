@@ -25,6 +25,9 @@ type Props = Pick<PluginHostProps, "host" | "theme"> & {
   setRefreshing: (busy: boolean) => void;
   refreshNotice?: { seq: number; ok: boolean };
 };
+// Last snapshot per host, so reopening the popup paints immediately.
+const lastSnapshot = new Map<string, ViewData>();
+
 export function Panel({
   theme,
   host,
@@ -40,7 +43,15 @@ export function Panel({
   const selection = useSettings(pins);
   const displaySettings = useSettings(display);
   const [ready, setReady] = useState(false);
-  const [snapshot, setSnapshot] = useState<ViewData>();
+  const [snapshot, setSnapshotState] = useState<ViewData | undefined>(
+    () => lastSnapshot.get(host.id),
+  );
+  const setSnapshot = (update: (prev?: ViewData) => ViewData | undefined) =>
+    setSnapshotState((prev) => {
+      const next = update(prev);
+      if (next) lastSnapshot.set(host.id, next);
+      return next;
+    });
   const [generation, setGeneration] = useState(0);
   const pending = useRef(Promise.resolve());
   const revision = useRef(0);
@@ -66,7 +77,7 @@ export function Panel({
       try {
         await pending.current;
         const data = await read({ detail: true });
-        if (!disposed && request === revision.current) setSnapshot(data);
+        if (!disposed && request === revision.current) setSnapshot(() => data);
       } catch {
         if (!disposed && request === revision.current) {
           setSnapshot((prev) => prev && { ...prev, failed: true });
