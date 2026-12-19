@@ -335,11 +335,30 @@ test("used mode mirrors 5h pace, weekly ruler, active slot and labels while keep
   assert.equal(byClass(koRows[0], "reported")[0].textContent, "20% 사용됨");
   assert.equal(byClass(koRows[0], "usable")[0].textContent, " (≈30%)");
   assert.equal(byClass(koRows[0], "bar")[0].children[0].style.width, "20%");
-  assert.equal(byClass(koRows[0], "stripe")[0].style.left, "20%");
-  assert.equal(byClass(koRows[0], "stripe")[0].style.width, "30%");
+  assert.equal(byClass(koRows[0], "stripe").length, 0);
+  assert.equal(byClass(koRows[0], "blocked")[0].style.left, "50%");
+  assert.equal(byClass(koRows[0], "blocked")[0].style.width, "50%");
   assert.equal(byClass(koRows[1], "row-pct")[0].textContent, "94% 사용됨");
   assert.equal(byClass(koRows[1], "slot")[0].style.left, "94%");
   assert.equal(byClass(koRows[1], "slot")[0].style.width, "6%");
   assert.equal(byClass(koRows[1], "stripe")[0].style.left, "94%");
   assert.equal(byClass(koRows[1], "stripe")[0].style.width, "6%");
+
+  // Weekly exhausted (0% usable) hatches the entire remaining 5h tail
+  const zeroUsableDoc = structuredClone(cappedDoc);
+  zeroUsableDoc.accounts[0].windows[1].usedPct = 100;
+  zeroUsableDoc.accounts[0].windows[1].remainingPct = 0;
+  ko.send({ type: "poolside", doc: zeroUsableDoc, displayAs: "used" });
+  const zeroRows = byClass(ko.app, "row");
+  assert.equal(byClass(zeroRows[0], "reported")[0].textContent, "20% 사용됨");
+  assert.equal(byClass(zeroRows[0], "usable")[0].textContent, " (≈0%)");
+  assert.equal(byClass(zeroRows[0], "blocked")[0].style.left, "20%");
+  assert.equal(byClass(zeroRows[0], "blocked")[0].style.width, "80%");
+
+  // Remaining mode keeps existing bright usable segment without hatching
+  ko.send({ type: "poolside", doc: cappedDoc, displayAs: "remaining" });
+  const remCapRows = byClass(ko.app, "row");
+  assert.equal(byClass(remCapRows[0], "blocked").length, 0);
+  assert.equal(byClass(remCapRows[0], "slot-rem")[0].style.left, "50%");
+  assert.equal(byClass(remCapRows[0], "slot-rem")[0].style.width, "30%");
 });

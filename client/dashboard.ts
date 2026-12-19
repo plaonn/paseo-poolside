@@ -143,6 +143,14 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
     background: #4f5563; opacity: 1; z-index: 1; }
   .bar i.stripe.warning { background: #595552; }
   .bar i.stripe.danger { background: #5c5052; }
+  .bar i.blocked { position: absolute; top: 0; bottom: 0; height: auto; border-radius: 0;
+    background: repeating-linear-gradient(
+      -45deg,
+      color-mix(in srgb, var(--fg) 30%, var(--track)) 0 2px,
+      transparent 2px 6px
+    );
+    border-left: 1px solid color-mix(in srgb, var(--fg) 42%, var(--track));
+    pointer-events: none; z-index: 1; }
   .stale-body .bar i.slot-rem,
   .stale-body .bar i.slot-rem.warning,
   .stale-body .bar i.slot-rem.danger { background: #a8aeb9; }
@@ -177,6 +185,7 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   .act-detail-line + .act-detail-line { margin-top: 3px; }
   @media (forced-colors: active) {
     .bar i.stripe { forced-color-adjust: none; opacity: 1; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
+    .bar i.blocked { forced-color-adjust: none; opacity: 1; background: repeating-linear-gradient(-45deg, CanvasText 0 2px, Canvas 2px 6px); border-left-color: CanvasText; }
     .cut { background: CanvasText; }
     .pace, .slot-pace { background: CanvasText; }
     .slot { border-color: CanvasText; }
@@ -1056,10 +1065,8 @@ function render(doc) {
         if (limit) {
           if (usedMode) {
             bar.className = "bar limited";
-            if (limit.usable > 0) {
-              const stripeCls = tone === "danger" || tone === "warning" ? "stripe " + tone : "stripe";
-              bar.append(pos(el("i", stripeCls), used, limit.usable));
-            }
+            const cap = clamp(used + Math.max(0, limit.usable));
+            if (cap < 100) bar.append(pos(el("i", "blocked"), cap, 100 - cap));
           } else {
             // The right edge retreats as usage grows, just like the weekly slot.
             bar.className = "bar limited has-active-slot";
