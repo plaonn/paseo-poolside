@@ -362,3 +362,489 @@ test("used mode mirrors 5h pace, weekly ruler, active slot and labels while keep
   assert.equal(byClass(remCapRows[0], "slot-rem")[0].style.left, "50%");
   assert.equal(byClass(remCapRows[0], "slot-rem")[0].style.width, "30%");
 });
+
+test("drag reorder keeps shifted slot across release jitter and lost pointer capture", () => {
+  type Listener = (ev: Record<string, unknown>) => void;
+  type Node = {
+    tag: string;
+    className: string;
+    textContent: string;
+    style: Record<string, string>;
+    attrs: Record<string, string>;
+    children: Node[];
+    dataset: Record<string, string>;
+    disabled?: boolean;
+    offsetHeight: number;
+    top: number;
+    onpointerdown?: Listener;
+    onpointercancel?: Listener | null;
+    onlostpointercapture?: Listener | null;
+    setPointerCapture: (id: number) => void;
+    getBoundingClientRect: () => { top: number; height: number };
+    append: (...nodes: Node[]) => void;
+    setAttribute: (k: string, v: string) => void;
+    getAttribute: (k: string) => string | undefined;
+    replaceChildren: () => void;
+    classList: {
+      add: (...c: string[]) => void;
+      remove: (...c: string[]) => void;
+      contains: (c: string) => boolean;
+    };
+    childElementCount: number;
+  };
+  function make(tag: string): Node {
+    const classes = new Set<string>();
+    const sync = (n: Node) => {
+      n.className = [...classes].join(" ");
+    };
+    const node: Node = {
+      tag,
+      className: "",
+      textContent: "",
+      style: {},
+      attrs: {},
+      children: [],
+      dataset: {},
+      offsetHeight: 200,
+      top: 0,
+      setPointerCapture() {},
+      getBoundingClientRect() {
+        return { top: this.top, height: this.offsetHeight };
+      },
+      get childElementCount() {
+        return this.children.length;
+      },
+      append(...nodes) {
+        this.children.push(...nodes);
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = v;
+      },
+      getAttribute(k) {
+        return this.attrs[k];
+      },
+      replaceChildren() {
+        this.children = [];
+      },
+      classList: {
+        add(...cs) {
+          cs.forEach((c) => classes.add(c));
+          sync(node);
+        },
+        remove(...cs) {
+          cs.forEach((c) => classes.delete(c));
+          sync(node);
+        },
+        contains(c) {
+          return classes.has(c);
+        },
+      },
+    };
+    Object.defineProperty(node, "className", {
+      get: () => [...classes].join(" "),
+      set: (v: string) => {
+        classes.clear();
+        String(v || "")
+          .split(/\s+/)
+          .filter(Boolean)
+          .forEach((c) => classes.add(c));
+      },
+    });
+    return node;
+  }
+  const all = (root: Node): Node[] => [
+    root,
+    ...root.children.flatMap((c) => all(c)),
+  ];
+  const byClass = (root: Node, cls: string) =>
+    all(root).filter((n) => n.classList.contains(cls));
+
+  const script = dashboard.split("<script>")[1].split("</script>")[0];
+  const meta = make("div");
+  const app = make("div");
+  const body = make("body");
+  const messages: unknown[] = [];
+  const winListeners = new Map<string, Set<Listener>>();
+  const emitWin = (type: string, ev: Record<string, unknown>) => {
+    for (const fn of [...(winListeners.get(type) ?? [])]) fn({ type, ...ev });
+  };
+  let nextFrame = 1;
+  const context = {
+    navigator: { language: "en-US" },
+    document: {
+      documentElement: { lang: "", style: { setProperty() {} } },
+      title: "",
+      body,
+      createElement: make,
+      createElementNS: (_ns: string, tag: string) => make(tag),
+      getElementById: (id: string) => (id === "meta" ? meta : app),
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => {
+        if (sel === "#app > .card") return app.children;
+        if (sel === ".grip") return byClass(app, "grip");
+        if (sel === ".refresh") return byClass(app, "refresh");
+        if (sel === ".pin") return byClass(app, "pin");
+        return [];
+      },
+      addEventListener() {},
+    },
+    window: {
+      scrollY: 0,
+      innerHeight: 700,
+      scrollBy() {},
+      addEventListener(ev: string, fn: Listener) {
+        if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+        winListeners.get(ev)!.add(fn);
+      },
+      removeEventListener(ev: string, fn: Listener) {
+        winListeners.get(ev)?.delete(fn);
+      },
+      parent: { postMessage: (msg: unknown) => messages.push(JSON.parse(JSON.stringify(msg))) },
+    },
+    requestAnimationFrame: () => nextFrame++,
+    cancelAnimationFrame() {},
+    Date,
+    Math,
+    Number,
+    String,
+    Array,
+    Set,
+    Map,
+    Object,
+    parseFloat,
+    encodeURIComponent,
+    getComputedStyle: () => ({ color: "#eceef2" }),
+  };
+  runInNewContext(script, context);
+
+  const mkAccount = (id: string, name: string) => ({
+    source: name.toLowerCase(),
+    key: name.toLowerCase(),
+    orderId: id,
+    name,
+    status: "available",
+    retained: false,
+    canEstimate: false,
+    windows: [],
+    activity: { rulers: [] },
+  });
+  const layoutCards = () => {
+    const heights = [200, 200, 320];
+    let top = 12;
+    app.children.forEach((c, i) => {
+      c.offsetHeight = heights[i] ?? 200;
+      c.top = top;
+      top += c.offsetHeight + 12;
+    });
+  };
+  const sendDoc = (order: [string, string][]) => {
+    emitWin("message", {
+      data: {
+        type: "poolside",
+        doc: { failed: false, accounts: order.map(([id, n]) => mkAccount(id, n)) },
+        displayAs: "remaining",
+      },
+    });
+    layoutCards();
+  };
+  const names = () => byClass(app, "name").map((n) => n.textContent);
+
+  const A = "a".repeat(64),
+    B = "b".repeat(64),
+    C = "c".repeat(64);
+  sendDoc([
+    [A, "Claude"],
+    [B, "Codex"],
+    [C, "Antigravity"],
+  ]);
+  messages.length = 0;
+
+  // 1) Drag Card 1 (top=224) up by 114px so top=110 crosses Card 0 mid=112 by 2px,
+  //    then jitter down 10px (top=120, still within hysteresis) and release on window
+  //    even without pointerup firing directly on grip.
+  const grip1 = byClass(app, "grip")[1];
+  grip1.onpointerdown!({ button: 0, isPrimary: true, pointerId: 1, clientY: 250 });
+  emitWin("pointermove", { pointerId: 1, pointerType: "mouse", buttons: 1, clientY: 136 });
+  assert.equal(app.children[0].style.transform, "translateY(212px)");
+  // Small downward jitter on release should keep Card 0 shifted
+  emitWin("pointermove", { pointerId: 1, pointerType: "mouse", buttons: 1, clientY: 146 });
+  assert.equal(app.children[0].style.transform, "translateY(212px)");
+  // Lost pointer capture must not abort before pointerup
+  grip1.onlostpointercapture?.({ type: "lostpointercapture", pointerId: 1 });
+  emitWin("pointerup", { pointerId: 1, clientY: 146 });
+  assert.deepEqual(names(), ["Codex", "Claude", "Antigravity"]);
+  assert.deepEqual(messages, [{ order: [B, A, C] }]);
+
+  // 2) Deliberately moving back down past hysteresis restores the original slot
+  layoutCards();
+  messages.length = 0;
+  const grip1b = byClass(app, "grip")[1];
+  grip1b.onpointerdown!({ button: 0, isPrimary: true, pointerId: 2, clientY: 250 });
+  emitWin("pointermove", { pointerId: 2, pointerType: "mouse", buttons: 1, clientY: 136 });
+  assert.equal(app.children[0].style.transform, "translateY(212px)");
+  emitWin("pointermove", { pointerId: 2, pointerType: "mouse", buttons: 1, clientY: 170 });
+  assert.equal(app.children[0].style.transform, "");
+  emitWin("pointerup", { pointerId: 2, clientY: 170 });
+  assert.deepEqual(names(), ["Codex", "Claude", "Antigravity"]);
+  assert.deepEqual(messages, []);
+
+  // 3) pointercancel aborts without reordering
+  layoutCards();
+  const grip1c = byClass(app, "grip")[1];
+  grip1c.onpointerdown!({ button: 0, isPrimary: true, pointerId: 3, clientY: 250 });
+  emitWin("pointermove", { pointerId: 3, pointerType: "mouse", buttons: 1, clientY: 136 });
+  emitWin("pointercancel", { pointerId: 3 });
+  assert.deepEqual(names(), ["Codex", "Claude", "Antigravity"]);
+  assert.deepEqual(messages, []);
+});
+
+test("drop animates dragged card into its target slot before committing reorder", () => {
+  type Listener = (ev: Record<string, unknown>) => void;
+  type Node = {
+    tag: string;
+    className: string;
+    textContent: string;
+    style: Record<string, string>;
+    attrs: Record<string, string>;
+    children: Node[];
+    dataset: Record<string, string>;
+    disabled?: boolean;
+    offsetHeight: number;
+    top: number;
+    listeners: Map<string, Set<Listener>>;
+    onpointerdown?: Listener;
+    onpointercancel?: Listener | null;
+    setPointerCapture: (id: number) => void;
+    getBoundingClientRect: () => { top: number; height: number };
+    addEventListener: (ev: string, fn: Listener) => void;
+    removeEventListener: (ev: string, fn: Listener) => void;
+    append: (...nodes: Node[]) => void;
+    setAttribute: (k: string, v: string) => void;
+    getAttribute: (k: string) => string | undefined;
+    replaceChildren: () => void;
+    classList: {
+      add: (...c: string[]) => void;
+      remove: (...c: string[]) => void;
+      contains: (c: string) => boolean;
+    };
+    childElementCount: number;
+  };
+  function make(tag: string): Node {
+    const classes = new Set<string>();
+    const node: Node = {
+      tag,
+      className: "",
+      textContent: "",
+      style: {},
+      attrs: {},
+      children: [],
+      dataset: {},
+      offsetHeight: 200,
+      top: 0,
+      listeners: new Map(),
+      setPointerCapture() {},
+      getBoundingClientRect() {
+        return { top: this.top, height: this.offsetHeight };
+      },
+      addEventListener(ev, fn) {
+        if (!this.listeners.has(ev)) this.listeners.set(ev, new Set());
+        this.listeners.get(ev)!.add(fn);
+      },
+      removeEventListener(ev, fn) {
+        this.listeners.get(ev)?.delete(fn);
+      },
+      get childElementCount() {
+        return this.children.length;
+      },
+      append(...nodes) {
+        this.children.push(...nodes);
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = v;
+      },
+      getAttribute(k) {
+        return this.attrs[k];
+      },
+      replaceChildren() {
+        this.children = [];
+      },
+      classList: {
+        add(...cs) {
+          cs.forEach((c) => classes.add(c));
+        },
+        remove(...cs) {
+          cs.forEach((c) => classes.delete(c));
+        },
+        contains(c) {
+          return classes.has(c);
+        },
+      },
+    };
+    Object.defineProperty(node, "className", {
+      get: () => [...classes].join(" "),
+      set: (v: string) => {
+        classes.clear();
+        String(v || "")
+          .split(/\s+/)
+          .filter(Boolean)
+          .forEach((c) => classes.add(c));
+      },
+    });
+    return node;
+  }
+  const all = (root: Node): Node[] => [
+    root,
+    ...root.children.flatMap((c) => all(c)),
+  ];
+  const byClass = (root: Node, cls: string) =>
+    all(root).filter((n) => n.classList.contains(cls));
+
+  const script = dashboard.split("<script>")[1].split("</script>")[0];
+  const meta = make("div");
+  const app = make("div");
+  const body = make("body");
+  const messages: unknown[] = [];
+  const winListeners = new Map<string, Set<Listener>>();
+  const emitWin = (type: string, ev: Record<string, unknown>) => {
+    for (const fn of [...(winListeners.get(type) ?? [])]) fn({ type, ...ev });
+  };
+  let nextTimer = 1;
+  const timers = new Map<number, () => void>();
+  const context = {
+    navigator: { language: "en-US" },
+    document: {
+      documentElement: { lang: "", style: { setProperty() {} } },
+      title: "",
+      body,
+      createElement: make,
+      createElementNS: (_ns: string, tag: string) => make(tag),
+      getElementById: (id: string) => (id === "meta" ? meta : app),
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => {
+        if (sel === "#app > .card") return app.children;
+        if (sel === ".grip") return byClass(app, "grip");
+        if (sel === ".refresh") return byClass(app, "refresh");
+        if (sel === ".pin") return byClass(app, "pin");
+        return [];
+      },
+      addEventListener() {},
+    },
+    window: {
+      scrollY: 0,
+      innerHeight: 700,
+      scrollBy() {},
+      addEventListener(ev: string, fn: Listener) {
+        if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+        winListeners.get(ev)!.add(fn);
+      },
+      removeEventListener(ev: string, fn: Listener) {
+        winListeners.get(ev)?.delete(fn);
+      },
+      parent: { postMessage: (msg: unknown) => messages.push(JSON.parse(JSON.stringify(msg))) },
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    setTimeout: (fn: () => void) => {
+      const id = nextTimer++;
+      timers.set(id, fn);
+      return id;
+    },
+    clearTimeout: (id: number) => {
+      timers.delete(id);
+    },
+    Date,
+    Math,
+    Number,
+    String,
+    Array,
+    Set,
+    Map,
+    Object,
+    parseFloat,
+    encodeURIComponent,
+    getComputedStyle: () => ({ color: "#eceef2" }),
+  };
+  runInNewContext(script, context);
+
+  const mkAccount = (id: string, name: string) => ({
+    source: name.toLowerCase(),
+    key: name.toLowerCase(),
+    orderId: id,
+    name,
+    status: "available",
+    retained: false,
+    canEstimate: false,
+    windows: [],
+    activity: { rulers: [] },
+  });
+  const layoutCards = (heights: number[]) => {
+    let top = 12;
+    app.children.forEach((c, i) => {
+      c.offsetHeight = heights[i];
+      c.top = top;
+      top += c.offsetHeight + 12;
+    });
+  };
+  const A = "a".repeat(64),
+    B = "b".repeat(64),
+    C = "c".repeat(64);
+  emitWin("message", {
+    data: {
+      type: "poolside",
+      doc: {
+        failed: false,
+        accounts: [
+          mkAccount(A, "Claude"),
+          mkAccount(B, "Codex"),
+          mkAccount(C, "Antigravity"),
+        ],
+      },
+      displayAs: "remaining",
+    },
+  });
+  layoutCards([200, 200, 320]);
+  messages.length = 0;
+
+  // Drag Card 1 (top=224, h=200) up by 120px (top=104 < mid=112), release:
+  // should settle to tops[0] - tops[1] = -212px before committing.
+  const card1 = app.children[1];
+  const grip1 = byClass(app, "grip")[1];
+  grip1.onpointerdown!({ button: 0, isPrimary: true, pointerId: 1, clientY: 250 });
+  emitWin("pointermove", { pointerId: 1, pointerType: "mouse", buttons: 1, clientY: 130 });
+  emitWin("pointerup", { pointerId: 1, clientY: 130 });
+  assert.equal(card1.classList.contains("dragging"), false);
+  assert.equal(card1.classList.contains("settling"), true);
+  assert.equal(card1.style.transform, "translateY(-212px)");
+  assert.equal(app.children[0].style.transform, "translateY(212px)");
+  assert.deepEqual(messages, []);
+  for (const fn of [...(card1.listeners.get("transitionend") ?? [])]) {
+    fn({ target: card1, propertyName: "transform" });
+  }
+  assert.deepEqual(
+    byClass(app, "name").map((n) => n.textContent),
+    ["Codex", "Claude", "Antigravity"],
+  );
+  assert.deepEqual(messages, [{ order: [B, A, C] }]);
+
+  // Drag Card 0 (top=12, h=200) down past Card 2 (top=436, h=320):
+  // exact targetOffset for unequal heights = 436 + 320 - 12 - 200 = 544px.
+  layoutCards([200, 200, 320]);
+  messages.length = 0;
+  const card0 = app.children[0];
+  const grip0 = byClass(app, "grip")[0];
+  grip0.onpointerdown!({ button: 0, isPrimary: true, pointerId: 2, clientY: 40 });
+  emitWin("pointermove", { pointerId: 2, pointerType: "mouse", buttons: 1, clientY: 440 });
+  emitWin("pointerup", { pointerId: 2, clientY: 440 });
+  assert.equal(card0.classList.contains("settling"), true);
+  assert.equal(card0.style.transform, "translateY(544px)");
+  assert.equal(app.children[1].style.transform, "translateY(-212px)");
+  assert.equal(app.children[2].style.transform, "translateY(-212px)");
+  for (const fn of [...(card0.listeners.get("transitionend") ?? [])]) {
+    fn({ target: card0, propertyName: "transform" });
+  }
+  assert.deepEqual(
+    byClass(app, "name").map((n) => n.textContent),
+    ["Claude", "Antigravity", "Codex"],
+  );
+  assert.deepEqual(messages, [{ order: [A, C, B] }]);
+});

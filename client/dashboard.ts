@@ -35,7 +35,7 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
     border-radius: 9px; padding: 14px 16px; margin-bottom: 12px;
     overflow-wrap: anywhere;
   }
-  .card-head { margin-bottom: 12px; gap: 0; }
+  .card-head { margin-bottom: 12px; gap: 0; position: relative; }
   .card-title { min-width: 0; flex: 1; flex-wrap: wrap; }
   .icon { width: 15px; height: 15px; opacity: .85; }
   .name { font-size: 15px; font-weight: 500; }
@@ -55,9 +55,13 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   .card-head .refresh { margin: -4px -6px -4px 4px; }
   .grip {
     touch-action: none; user-select: none; cursor: grab; opacity: .7;
-    margin: -4px 0 -4px -16px; width: 24px;
+    position: absolute; top: 50%; left: -20px; margin-top: -17px; width: 24px;
   }
   .grip:disabled { display: none; }
+  @media (hover: hover) {
+    .grip { opacity: 0; transition: opacity .15s ease; }
+    .card:hover .grip, .grip:focus-visible, .dragging .grip { opacity: .7; }
+  }
   .pinnable { position: relative; }
   .pinnable .row-top, .kv.pinnable { padding-right: 24px; }
   .pin { position: absolute; top: -6px; right: -7px; width: 30px; height: 31px; }
@@ -66,10 +70,12 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   .refresh[aria-busy=true] svg { animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .refresh[aria-busy=true] svg { animation: none; } }
-  .dragging { opacity: .55; }
+  #app > .card { transition: transform .15s ease; }
+  #app > .card.dragging { transition: none; position: relative; z-index: 10; opacity: .9; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+  #app > .card.settling { transition: transform .18s cubic-bezier(.2, .8, .2, 1), opacity .18s ease, box-shadow .18s ease; position: relative; z-index: 10; }
+  @media (prefers-reduced-motion: reduce) { #app > .card, #app > .card.settling { transition: none; } }
   .dragging .grip { cursor: grabbing; }
-  .insert-before { box-shadow: 0 -2px var(--fg); }
-  .insert-after { box-shadow: 0 2px var(--fg); }
+  body.reordering { user-select: none; }
   .row { margin: 13px 0; }
   .row:last-child { margin-bottom: 0; }
   .row-top {
@@ -195,7 +201,7 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   @media (max-width: 420px) {
     body { padding: 10px 12px 12px; }
     .card { padding: 12px; }
-    .grip { margin-left: -12px; width: 22px; }
+    .grip { left: -17px; width: 22px; }
   }
 </style>
 <div id="meta" role="status">Loading…</div>
@@ -845,7 +851,7 @@ function iconSrc(svg) {
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(colored);
 }
 
-let dragging = false, refreshing = null, refreshBusy = false, pinPending = false, pinsReady = false;
+let dragging = false, queuedDoc = null, refreshing = null, refreshBusy = false, pinPending = false, pinsReady = false;
 function action(kind,label) {
   const button = el("button",kind);
   button.type = "button";
@@ -905,12 +911,26 @@ function addPin(row,item) {
   row.append(b);
 }
 
+// A just-dropped order wins over docs still in flight with the previous order.
+let localOrder = null, localOrderAt = 0;
+function keepLocalOrder(doc) {
+  if (!localOrder) return doc;
+  const ids = (doc.accounts || []).map(a => a.orderId);
+  const same = ids.length === localOrder.length && ids.every((id, i) => id === localOrder[i]);
+  if (same || Date.now() - localOrderAt > 5000) { localOrder = null; return doc; }
+  const rank = new Map(localOrder.map((id, i) => [id, i]));
+  if (!ids.every(id => rank.has(id))) { localOrder = null; return doc; }
+  return { ...doc, accounts: doc.accounts.slice().sort((a, b) => rank.get(a.orderId) - rank.get(b.orderId)) };
+}
+
 function relocate(from, to) {
   const list = lastDoc.accounts;
   if (from === to || to < 0 || to >= list.length) return;
   closePoolPopups();
   list.splice(to, 0, list.splice(from, 1)[0]);
-  window.parent.postMessage({ order: list.map(a => a.orderId) }, "*");
+  localOrder = list.map(a => a.orderId);
+  localOrderAt = Date.now();
+  window.parent.postMessage({ order: localOrder }, "*");
   render(lastDoc);
   syncButtons();
 }
@@ -927,18 +947,42 @@ function handle(index, name, enabled) {
   };
   grip.onpointerdown = start => {
     if (dragging || start.button !== 0 || !start.isPrimary) return;
-    grip.setPointerCapture(start.pointerId);
+    try { grip.setPointerCapture(start.pointerId); } catch {}
     dragging = true;
     const cards = Array.from(document.querySelectorAll("#app > .card"));
-    let y = start.clientY, to = index, frame;
+    let y = start.clientY, to = index, frame, active = false, lastOffset = 0;
+    const scrollStart = window.scrollY;
+    const rects = cards.map(card => card.getBoundingClientRect());
+    const tops = rects.map(r => r.top + scrollStart);
+    const heights = cards.map((card, i) => rects[i].height || card.offsetHeight);
+    const mids = heights.map((h, i) => tops[i] + h / 2);
+    const hysts = heights.map(h => Math.min(24, Math.floor(h / 4)));
+    const gap = cards.length > 1 ? tops[1] - tops[0] - heights[0] : 0;
+    const shift = heights[index] + gap;
     function locate() {
-      to = cards.filter((card, i) => {
-        const rect = card.getBoundingClientRect();
-        return i !== index && y > rect.top + rect.height / 2;
+      const pageY = y + window.scrollY;
+      const last = cards.length - 1;
+      const minOffset = tops[0] - tops[index];
+      const maxOffset = tops[last] + heights[last] - tops[index] - heights[index];
+      const offset = Math.max(minOffset, Math.min(maxOffset, pageY - (start.clientY + scrollStart)));
+      lastOffset = offset;
+      const top = tops[index] + offset, bottom = top + heights[index];
+      const down = mids.filter((mid, i) => {
+        if (i <= index) return false;
+        const shifted = to > index && i <= to;
+        return bottom > mid - (shifted ? hysts[i] : 0);
       }).length;
+      const up = mids.filter((mid, i) => {
+        if (i >= index) return false;
+        const shifted = to < index && i >= to;
+        return top < mid + (shifted ? hysts[i] : 0);
+      }).length;
+      to = index + down - up;
+      cards[index].style.transform = "translateY(" + offset + "px)";
       cards.forEach((card, i) => {
-        card.classList.toggle("insert-before", i === to && to < index);
-        card.classList.toggle("insert-after", i === to && to > index);
+        if (i === index) return;
+        const moved = to > index ? i > index && i <= to : to < index && i >= to && i < index;
+        card.style.transform = moved ? "translateY(" + (to > index ? -shift : shift) + "px)" : "";
       });
     }
     function scroll() {
@@ -949,24 +993,84 @@ function handle(index, name, enabled) {
       }
       frame = requestAnimationFrame(scroll);
     }
-    grip.onpointermove = ev => {
+    let ended = false;
+    function finish(commit) {
+      if (ended || !dragging) return;
+      ended = true;
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      grip.onpointercancel = null;
+      document.body.classList?.remove("reordering");
+      const targetOffset = !commit || to === index
+        ? 0
+        : to < index
+          ? tops[to] - tops[index]
+          : tops[to] + heights[to] - tops[index] - heights[index];
+      const reduced = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      const card = cards[index];
+      let settled = false;
+      function done() {
+        if (settled) return;
+        settled = true;
+        dragging = false;
+        cards.forEach(c => { c.classList.remove("dragging", "settling"); c.style.transform = ""; });
+        if (commit && to !== index) {
+          queuedDoc = null;
+          relocate(index, to);
+        } else if (queuedDoc) {
+          const doc = queuedDoc;
+          queuedDoc = null;
+          render(keepLocalOrder(doc));
+          syncButtons();
+        }
+      }
+      if (!active || reduced || Math.abs(lastOffset - targetOffset) < 1 || typeof card.addEventListener !== "function") {
+        done();
+        return;
+      }
+      if (!commit) {
+        cards.forEach((c, i) => { if (i !== index) c.style.transform = ""; });
+      }
+      void card.offsetHeight;
+      card.classList.remove("dragging");
+      card.classList.add("settling");
+      card.style.transform = "translateY(" + targetOffset + "px)";
+      const timer = setTimeout(done, 240);
+      function onEnd(ev) {
+        if (ev.target !== card || ev.propertyName !== "transform") return;
+        card.removeEventListener("transitionend", onEnd);
+        clearTimeout(timer);
+        done();
+      }
+      card.addEventListener("transitionend", onEnd);
+    }
+    function onMove(ev) {
       if (ev.pointerId !== start.pointerId) return;
+      if (ev.pointerType === "mouse" && (ev.buttons & 1) === 0) { finish(true); return; }
       y = ev.clientY;
-      if (frame === undefined) {
+      if (!active) {
         if (Math.abs(y - start.clientY) < 5) return;
+        active = true;
+        document.body.classList?.add("reordering");
         cards[index].classList.add("dragging");
         frame = requestAnimationFrame(scroll);
       }
       locate();
-    };
-    grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = ev => {
+    }
+    function onUp(ev) {
       if (ev.pointerId !== start.pointerId) return;
-      dragging = false;
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      grip.onpointermove = grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = null;
-      cards.forEach(card => card.classList.remove("dragging", "insert-before", "insert-after"));
-      if (ev.type === "pointerup") relocate(index, to);
-    };
+      finish(true);
+    }
+    function onCancel(ev) {
+      if (ev.pointerId !== start.pointerId) return;
+      finish(false);
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    grip.onpointercancel = onCancel;
   };
   return grip;
 }
@@ -1163,7 +1267,10 @@ window.addEventListener("message", ({data}) => {
   if ("pinSaved" in data) pinPending = false;
   if ("refreshBusy" in data) refreshBusy = !!data.refreshBusy;
   if ("refreshed" in data) refreshing = null;
-  if (!dragging && data.doc) render(data.doc);
+  if (data.doc) {
+    if (dragging) queuedDoc = data.doc;
+    else render(keepLocalOrder(data.doc));
+  }
   syncButtons();
   const meta = document.getElementById("meta");
   if (data.failed) meta.textContent = T.loadErr;
