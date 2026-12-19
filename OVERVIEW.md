@@ -1,0 +1,25 @@
+Poolside adds host-side usage summaries to the Paseo sidebar and opens an adaptive usage dialog with reset countdowns, five-hour pace markers, measured weekly scales, sidebar pins, and manual refresh.
+
+## How it works
+
+The server plugin polls the host's Paseo CLI every minute and pairs unambiguous five-hour and weekly quota windows for each account. As usage moves across both windows, Poolside estimates how much weekly quota one full five-hour allowance consumes and renders tick marks and an active five-hour slot along the weekly bar.
+
+- Selecting **Poolside (Header)** or **Poolside (Footer)** opens the usage dialog over the current workspace (a centered dialog on desktop and a bottom sheet on narrow screens).
+- **Percentages** default to **Remaining** and can be switched to **Used** in **Settings → Plugins → Poolside**. In **Used** mode, fills, five-hour pace markers, weekly scales, and active five-hour slots mirror left-to-right from 0% to 100%, and any five-hour tail blocked by the weekly quota cap is hatched so usable headroom keeps the normal track look.
+- **One-line summary** fits multiple pools side by side in the sidebar when space permits, while the default layout aligns each pool on its own row with fixed percentage and period slots.
+- Pin icons in the usage dialog choose which windows and balances appear in Poolside's sidebar entries without affecting built-in Paseo usage pins. Drag handles or keyboard arrow keys reorder cards for all clients on the host.
+
+## Setup
+
+- Requires Paseo `0.21.3` or later on both the daemon host and the app.
+- Requires the `paseo` CLI on the daemon's `PATH` or configured through `PASEO_CLI`.
+- Enable plugins on the target host, then enable **Poolside (Header)**, **Poolside (Footer)**, or both in **Settings → Sidebar** on each device.
+- Configure **Percentages** (**Remaining** or **Used**) and **One-line summary** in **Settings → Plugins → Poolside** (saved per host and shared across connected clients).
+
+## Capabilities, data access, and limitations
+
+- **Local commands**: Runs `paseo --home <home> usage ls --json` at startup and once per minute on the daemon host. Only pressing a refresh button triggers forced provider refreshes (`usage ls --refresh --json` for all accounts, or `usage inspect <report-id> --refresh --json` for a single card).
+- **Local storage**: Saves paired measurement history in `<paseo-home>/plugin-data/poolside/history-v1.json` (up to 80 segments per pair, pruned after 14 days) and card order in `card-order.json` using SHA-256 hashed identifiers. Saves display options and pin overrides in Paseo host settings.
+- **Privacy and network**: Poolside has no external upload endpoint, never starts agents, and never sends model prompts. Its isolated HTML detail view has no network access or browser storage. Provider-supplied account labels (such as email addresses) and display details are shown in the usage dialog but excluded from disk history, card order, and pin settings.
+- **Estimation limits**: Weekly scales are measurements derived from observed deltas, not provider guarantees. Weak or single-sample estimates withhold ruler cuts, and the 20-minute observation freshness window gates measured overlays while keeping last reported allowances visible until their own resets.
+- **Built-in compatibility**: Poolside does not modify Paseo's built-in Usage row or built-in usage preferences.

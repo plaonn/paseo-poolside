@@ -2,5 +2,6 @@
   "id": "poolside",
   "name": "Poolside",
   "description": "Usage meters, weekly scales, sidebar pins and manual refresh for this host.",
+  "media": ["assets/usage-modal.png", "assets/used-mode.png"],
   "requirements": { "paseo": ">=0.21.3" }
 }
