@@ -19,11 +19,11 @@ const lines: Line[] = [
     name: "Alpha",
     provider: "alpha",
     values: [
-      { left: 8, label: "5h" },
-      { left: 50, label: "1w" },
+      { pct: 8, label: "5h" },
+      { pct: 50, label: "1w" },
     ],
   },
-  { name: "Beta", provider: "beta", values: [{ left: 100, label: "1w" }] },
+  { name: "Beta", provider: "beta", values: [{ pct: 100, label: "1w" }] },
 ];
 const measured = new Map([
   ["8%", 18.5],
@@ -54,15 +54,15 @@ test("row slots stay stable across whole and decimal readings, empty values and 
   const decimal: Line = {
     ...lines[0],
     values: [
-      { left: 100, label: "5h" },
-      { left: 36.2, label: "1w" },
+      { pct: 100, label: "5h" },
+      { pct: 36.2, label: "1w" },
     ],
   };
   const normal = rowSlots(lines, 12);
   assert.deepEqual(rowSlots([decimal, ...lines], 12), normal);
   assert.deepEqual(rowSlots([...lines, decimal], 12), normal);
   assert.deepEqual(
-    rowSlots([{ ...decimal, values: [{ left: null, label: "1w" }] }], 12),
+    rowSlots([{ ...decimal, values: [{ pct: null, label: "1w" }] }], 12),
     normal,
   );
   assert.deepEqual(
@@ -70,7 +70,7 @@ test("row slots stay stable across whole and decimal readings, empty values and 
       [
         {
           ...decimal,
-          values: [{ left: null, label: "", amount: "80000 credits" }],
+          values: [{ pct: null, label: "", amount: "80000 credits" }],
         },
       ],
       12,
@@ -86,8 +86,8 @@ test("row slots stay stable across whole and decimal readings, empty values and 
 
 test("bound markers reserve more room for all percentage slots", () => {
   const standard = rowSlots(lines, 12);
-  for (const left of [0.01, 99.99]) {
-    const row = { ...lines[0], values: [{ left, label: "5h" }] };
+  for (const pct of [0.01, 99.99]) {
+    const row = { ...lines[0], values: [{ pct, label: "5h" }] };
     assert.ok(rowSlots([...lines, row], 12).percentage > standard.percentage);
   }
 });

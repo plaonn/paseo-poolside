@@ -14,7 +14,7 @@ import {
   targetSchema,
   type ViewData,
 } from "../shared/report";
-import { pins } from "../shared/display";
+import { display, pins } from "../shared/display";
 import { dashboard } from "./dashboard";
 import { project } from "./project";
 import { changes } from "./changes";
@@ -29,6 +29,7 @@ export function Panel({ theme, host, openSettings, close }: Props) {
     save = useRpc(saveOrder),
     refresh = useRpc(refreshUsage);
   const selection = useSettings(pins);
+  const displaySettings = useSettings(display);
   const [ready, setReady] = useState(false);
   const [snapshot, setSnapshot] = useState<ViewData>();
   const [generation, setGeneration] = useState(0);
@@ -63,16 +64,21 @@ export function Panel({ theme, host, openSettings, close }: Props) {
   }, [read, ready, generation]);
   const overrides =
     selection.status === "ready" ? selection.values.overrides : undefined;
+  const displayAs =
+    displaySettings.status === "ready"
+      ? displaySettings.values.displayAs
+      : "remaining";
   useEffect(() => {
     if (!ready || !snapshot) return;
     post({
       doc: project(snapshot, overrides, Date.now()),
+      displayAs,
       colors: theme.colors,
       failed: snapshot.failed,
       pinsReady: !!overrides,
       pinError: selection.status === "error",
     });
-  }, [snapshot, ready, overrides, theme.colors, selection.status]);
+  }, [snapshot, ready, overrides, displayAs, theme.colors, selection.status]);
 
   async function message(input: unknown) {
     if (input === "ready") {

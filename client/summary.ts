@@ -1,7 +1,8 @@
+import { type DisplayAs } from "../shared/display";
 import { FIVE, WEEK, type ViewData } from "../shared/report";
 import { project } from "./project";
 
-export type Reading = { label: string; left: number | null; amount?: string };
+export type Reading = { label: string; pct: number | null; amount?: string };
 export type Line = {
   retained?: boolean;
   name: string;
@@ -12,7 +13,7 @@ export type Line = {
 };
 
 export function readingText(value: Reading) {
-  return value.amount ?? percent(value.left);
+  return value.amount ?? percent(value.pct);
 }
 export function percent(value: number | null) {
   if (value === null) return "—";
@@ -26,6 +27,7 @@ export function summary(
   data: ViewData,
   now: number,
   overrides: string[] = [],
+  displayAs: DisplayAs = "remaining",
 ): Line[] {
   const doc = project(data, overrides, now);
   if (!doc) return [];
@@ -37,11 +39,14 @@ export function summary(
           : m.durationSeconds === WEEK
             ? "1w"
             : m.label;
-      const left =
-        m.remainingPct ?? (m.usedPct === null ? null : 100 - m.usedPct);
+      const pct =
+        displayAs === "used"
+          ? (m.usedPct ??
+            (m.remainingPct === null ? null : 100 - m.remainingPct))
+          : (m.remainingPct ?? (m.usedPct === null ? null : 100 - m.usedPct));
       return {
         label,
-        left,
+        pct,
       };
     };
     const rows: Line[] = [];
@@ -105,10 +110,10 @@ export function summary(
             : String(b.remaining) +
               (b.unit && b.unit !== b.label.toLowerCase() ? " " + b.unit : "")
           : "—";
-      add([{ label: "", left: null, amount }], b.label);
+      add([{ label: "", pct: null, amount }], b.label);
     }
     if (!rows.length && !card.windows.length && !card.balances?.length)
-      add([{ label: "", left: null }]);
+      add([{ label: "", pct: null }]);
     return rows;
   });
 }

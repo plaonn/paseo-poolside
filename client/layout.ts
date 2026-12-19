@@ -58,7 +58,7 @@ export function inlineLayout(rows: Line[], widths: Widths, available: number) {
       const labelWidth = width(" " + v.label);
       labels += labelWidth;
       if (period(v.label, row.values.length, "compact")) compact += labelWidth;
-      if (v.left !== null) meters++;
+      if (v.pct !== null) meters++;
     });
   }
   available = Math.floor(available) - 1;
@@ -80,7 +80,7 @@ export function inlineLayout(rows: Line[], widths: Widths, available: number) {
 export function rowSlots(rows: Line[], size: number) {
   const named = rows.some((row) => poolName(row) !== "");
   const bounds = rows.some((row) =>
-    row.values.some((v) => v.left !== null && /^[<>]/.test(readingText(v))),
+    row.values.some((v) => v.pct !== null && /^[<>]/.test(readingText(v))),
   );
   return {
     identity: named ? iconSize + qualifierGap + size * 3.5 : iconSize,

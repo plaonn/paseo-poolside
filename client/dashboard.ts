@@ -201,7 +201,7 @@ const MIN_CUT_PCT = 2;             // denser ruler cuts would be unreadable
 const AGY_WINDOW_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
 const AGY_POOLS = [["gemini", "gemini-5h", "gemini-weekly"], ["3p", "3p-5h", "3p-weekly"]];
 const IS_KO = (navigator.language || "").toLowerCase().startsWith("ko");
-let lastDoc = null;
+let lastDoc = null, displayAs = "remaining";
 const openPools = new Set();
 function closePoolPopups() {
   openPools.clear();
@@ -249,6 +249,7 @@ const T = IS_KO ? {
   hrsAgo: h => h + "시간 전",
   daysAgo: d => d + "일 전",
   pctLeft: p => p + "% 남음",
+  pctUsed: p => p + "% 사용됨",
   usable: (p, early) => (early ? "주간 리셋 전까지 " : "") + "실사용 ≈" + p + "%",
   balLeft: v => v + " 남음",
   unavail: p => "사용량을 가져오지 못함" + (p ? " (" + p + ")" : ""),
@@ -299,6 +300,7 @@ const T = IS_KO ? {
   hrsAgo: h => h + "h ago",
   daysAgo: d => d + "d ago",
   pctLeft: p => p + "% left",
+  pctUsed: p => p + "% used",
   usable: (p, early) => "≈" + p + "% usable" + (early ? " until weekly reset" : ""),
   balLeft: v => v + " left",
   unavail: p => "Usage unavailable" + (p ? " (" + p + ")" : ""),
@@ -540,15 +542,15 @@ function accountPools(a, windows) {
 }
 
 // Activity-only bar overlays (marks only; details live inside the per-pool disclosure).
-function activityMeter(bar, a, w, remaining, st, tone = "", limit = null) {
+function activityMeter(bar, a, w, remaining, st, tone = "", limit = null, usedMode = false, usedPct = null) {
   const e = fiveHourElapsed(w, st.nowMs);
   const r = num(remaining) ? weeklyEstimate(a, w, st) : null;
   if (e == null && !r && !limit) return bar;
   const meter = el("div", "meter");
   meter.append(bar);
-  const used = num(remaining) ? 100 - remaining : null;
+  const used = num(usedPct) ? usedPct : (num(remaining) ? 100 - remaining : null);
   if (e != null) {
-    const mark = pos(el("span", "pace"), 100 - e * 100);
+    const mark = pos(el("span", "pace"), usedMode ? e * 100 : 100 - e * 100);
     mark.setAttribute("aria-hidden", "true");
     meter.append(mark);
   }
@@ -557,8 +559,10 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null) {
     // The weekly scale is independent of the short clock. Only a verified
     // opening moves the outline or adds a consumed portion.
     const slot = a.canEstimate && currentSlot(a, r, used, st.nowMs);
-    const anchor = slot && slot.tight ? 100 - slot.opened : remaining;
-    const drawSlot = anchor > 0;
+    const anchor = usedMode
+      ? (slot && slot.tight ? slot.opened : used)
+      : (slot && slot.tight ? 100 - slot.opened : remaining);
+    const drawSlot = usedMode ? anchor < 100 : anchor > 0;
     let hasRulerMarks = false;
     if (r.slotPct >= MIN_CUT_PCT) {
       const n0 = Math.ceil(-anchor / r.slotPct), n1 = Math.floor((100 - anchor) / r.slotPct);
@@ -566,7 +570,7 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null) {
         const x = anchor + n * r.slotPct;
         if (x > 0.5 && x < 99.5 && (drawSlot || n !== 0)) {
           bar.append(pos(el("i", prelim ? "notch prelim" : "notch"), x));
-          if (!(drawSlot && (n === 0 || n === -1))) {
+          if (!(drawSlot && (n === 0 || n === (usedMode ? 1 : -1)))) {
             const tick = pos(el("span", prelim ? "cut prelim" : "cut"), x);
             tick.setAttribute("aria-hidden", "true");
             meter.append(tick);
@@ -576,28 +580,51 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null) {
       }
     }
     if (drawSlot) {
-      const right = anchor;
-      const slotLeft = Math.max(0, right - r.slotPct);
-      const slotRemW = Math.max(0, Math.min(remaining, right) - slotLeft);
-      bar.className = "bar has-active-slot";
-      if (slotRemW > 0) {
-        const remCls = tone === "danger" || tone === "warning" ? "slot-rem " + tone : "slot-rem";
-        bar.append(pos(el("i", remCls), slotLeft, slotRemW));
-      }
+      const remCls = tone === "danger" || tone === "warning" ? "slot-rem " + tone : "slot-rem";
       const stripeCls = tone === "danger" || tone === "warning" ? "stripe " + tone : "stripe";
-      if (slot && slot.tight && slot.actual > 0) bar.append(pos(el("i", stripeCls), right - slot.actual, slot.actual));
-      const rail = pos(el("span", prelim ? "slot prelim" : "slot"), right - r.slotPct, r.slotPct);
-      rail.setAttribute("aria-hidden", "true");
-      meter.append(rail);
-      hasRulerMarks = true;
       const fives = (a.windows || []).filter(x => x && x.id === r.fiveHourId);
       const slotE = fives.length === 1 ? fiveHourElapsed(fives[0], st.nowMs) : null;
-      if (slotE != null) {
-        const paceX = right - slotE * r.slotPct;
-        if (paceX >= 0 && paceX <= 100) {
-          const sp = pos(el("span", "slot-pace"), paceX);
-          sp.setAttribute("aria-hidden", "true");
-          meter.append(sp);
+      if (usedMode) {
+        const left = anchor;
+        const slotRight = Math.min(100, left + r.slotPct);
+        const slotUsedW = slot && slot.tight ? Math.max(0, Math.min(used, slotRight) - left) : 0;
+        const slotHeadroomStart = Math.max(left, used);
+        const slotHeadroomW = Math.max(0, slotRight - slotHeadroomStart);
+        if (slotUsedW > 0) {
+          bar.className = "bar has-active-slot";
+          bar.append(pos(el("i", remCls), left, slotUsedW));
+        }
+        if (slotHeadroomW > 0) bar.append(pos(el("i", stripeCls), slotHeadroomStart, slotHeadroomW));
+        const rail = pos(el("span", prelim ? "slot prelim" : "slot"), left, r.slotPct);
+        rail.setAttribute("aria-hidden", "true");
+        meter.append(rail);
+        hasRulerMarks = true;
+        if (slotE != null) {
+          const paceX = left + slotE * r.slotPct;
+          if (paceX >= 0 && paceX <= 100) {
+            const sp = pos(el("span", "slot-pace"), paceX);
+            sp.setAttribute("aria-hidden", "true");
+            meter.append(sp);
+          }
+        }
+      } else {
+        const right = anchor;
+        const slotLeft = Math.max(0, right - r.slotPct);
+        const slotRemW = Math.max(0, Math.min(remaining, right) - slotLeft);
+        bar.className = "bar has-active-slot";
+        if (slotRemW > 0) bar.append(pos(el("i", remCls), slotLeft, slotRemW));
+        if (slot && slot.tight && slot.actual > 0) bar.append(pos(el("i", stripeCls), right - slot.actual, slot.actual));
+        const rail = pos(el("span", prelim ? "slot prelim" : "slot"), right - r.slotPct, r.slotPct);
+        rail.setAttribute("aria-hidden", "true");
+        meter.append(rail);
+        hasRulerMarks = true;
+        if (slotE != null) {
+          const paceX = right - slotE * r.slotPct;
+          if (paceX >= 0 && paceX <= 100) {
+            const sp = pos(el("span", "slot-pace"), paceX);
+            sp.setAttribute("aria-hidden", "true");
+            meter.append(sp);
+          }
         }
       }
     }
@@ -946,6 +973,7 @@ function render(doc) {
   const movable = list.length > 1 && list.every(a => a.orderId);
   app.classList.add("meter-view");
   const actSt = { nowMs: now };
+  const usedMode = displayAs === "used";
 
   list.forEach((a, idx) => {
     const staleCard = a.status !== "available" || a.retained;
@@ -987,7 +1015,10 @@ function render(doc) {
     }
     for (const w of windows) {
       const remaining = w.remainingPct ?? (w.usedPct == null ? null : 100 - w.usedPct);
-      const rem = remaining == null ? null : Math.max(0, Math.min(100, remaining));
+      const rem = remaining == null ? null : clamp(remaining);
+      const usedRaw = w.usedPct ?? (w.remainingPct == null ? null : 100 - w.remainingPct);
+      const used = usedRaw == null ? null : clamp(usedRaw);
+      const shown = usedMode ? used : rem;
       const resetPassed = w.expired;
       const allowActivity = a.canEstimate && !resetPassed;
       const row = el("div", resetPassed ? "row reset-passed" : "row");
@@ -1005,7 +1036,7 @@ function render(doc) {
       const anchored = allowActivity ? rowDetails.get(w) : null;
       const limit = anchored && anchored.detail.limit;
       const content = anchored ? el("div", "pool-hit") : row;
-      const reported = rem == null ? "—" : T.pctLeft(Math.round(rem));
+      const reported = shown == null ? "—" : (usedMode ? T.pctUsed(Math.round(shown)) : T.pctLeft(Math.round(shown)));
       const pct = el("span", "row-pct", limit ? null : reported);
       if (limit) {
         top.classList.add("with-usable");
@@ -1017,22 +1048,30 @@ function render(doc) {
       const bar = el("div", "bar");
       const pace = usagePace(w, forecastAt, now);
       let tone = "";
-      if (rem != null) {
+      if (shown != null) {
         tone = staleCard ? "" : resolveTone(w, forecastAt, now, pace);
         const fill = el("i", tone === "danger" || tone === "warning" ? tone : "");
-        fill.style.width = rem + "%";
+        fill.style.width = shown + "%";
         bar.append(fill);
         if (limit) {
-          // The right edge retreats as usage grows, just like the weekly slot.
-          bar.className = "bar limited has-active-slot";
-          if (limit.usable > 0) {
-            const active = el("i", fill.className ? "slot-rem " + fill.className : "slot-rem");
-            bar.append(pos(active, rem - limit.usable, limit.usable));
+          if (usedMode) {
+            bar.className = "bar limited";
+            if (limit.usable > 0) {
+              const stripeCls = tone === "danger" || tone === "warning" ? "stripe " + tone : "stripe";
+              bar.append(pos(el("i", stripeCls), used, limit.usable));
+            }
+          } else {
+            // The right edge retreats as usage grows, just like the weekly slot.
+            bar.className = "bar limited has-active-slot";
+            if (limit.usable > 0) {
+              const active = el("i", fill.className ? "slot-rem " + fill.className : "slot-rem");
+              bar.append(pos(active, rem - limit.usable, limit.usable));
+            }
           }
         }
       }
 
-      content.append(allowActivity ? activityMeter(bar, a, w, rem, actSt, tone, limit) : bar);
+      content.append(allowActivity ? activityMeter(bar, a, w, rem, actSt, tone, limit, usedMode, used) : bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
       if (subText) content.append(el("div", "sub", subText));
       if (anchored) {
@@ -1112,6 +1151,7 @@ window.addEventListener("message", ({data}) => {
     const colors = {bg:c.surface0,card:c.surface1,border:c.border,pill:c.surface2,track:"color-mix(in srgb, " + c.foreground + " 16%, " + c.surface1 + ")",fg:c.foreground,dim:c.foregroundMuted};
     for (const [k,v] of Object.entries(colors)) document.documentElement.style.setProperty("--"+k,v);
   }
+  if (data.displayAs === "used" || data.displayAs === "remaining") displayAs = data.displayAs;
   if ("pinsReady" in data) pinsReady = data.pinsReady;
   if ("pinSaved" in data) pinPending = false;
   if ("refreshed" in data) refreshing = null;

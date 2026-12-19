@@ -74,13 +74,20 @@ export function SummaryBar({
       clearTimeout(timer);
     };
   }, [host.id, read, generation]);
+  const displayAs =
+    settings.status === "ready" ? settings.values.displayAs : "remaining";
   const rows =
     snapshot?.host === host.id && selection.status === "ready"
-      ? summary(snapshot.data, Date.now(), selection.values.overrides)
+      ? summary(
+          snapshot.data,
+          Date.now(),
+          selection.values.overrides,
+          displayAs,
+        )
       : [];
   const empty = !rows.length;
   if (empty)
-    rows.push({ name: "Poolside", values: [{ label: "", left: null }] });
+    rows.push({ name: "Poolside", values: [{ label: "", pct: null }] });
   const inline =
     !empty && settings.status === "ready" && settings.values.inline;
   const c = theme.colors,
@@ -286,8 +293,8 @@ function Inline({
                       gap: meterGap,
                     }}
                   >
-                    {track > 0 && v.left !== null && (
-                      <Meter left={v.left} color={c.foreground} width={track} />
+                    {track > 0 && v.pct !== null && (
+                      <Meter pct={v.pct} color={c.foreground} width={track} />
                     )}
                     <Text style={text}>
                       {readingText(v)}
@@ -354,8 +361,8 @@ function Rows({ rows, size, colors: c }: ContentProps) {
                   gap: meterGap,
                 }}
               >
-                {v.left !== null ? (
-                  <Meter left={v.left} color={c.foreground} />
+                {v.pct !== null ? (
+                  <Meter pct={v.pct} color={c.foreground} />
                 ) : !v.amount ? (
                   <View style={{ flex: 1 }} />
                 ) : null}
@@ -390,11 +397,11 @@ function Rows({ rows, size, colors: c }: ContentProps) {
 }
 
 function Meter({
-  left,
+  pct,
   color,
   width,
 }: {
-  left: number;
+  pct: number;
   color: string;
   width?: number;
 }) {
@@ -420,7 +427,7 @@ function Meter({
         style={{
           height: 6,
           borderRadius: 3,
-          width: (left + "%") as `${number}%`,
+          width: (pct + "%") as `${number}%`,
           backgroundColor: color,
           opacity: 0.32,
         }}
