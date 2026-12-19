@@ -51,7 +51,7 @@ test("row layout reserves 100% even for 8%, accommodates decimals and aligns tra
   const onlyPair = lines.slice(0, 1);
   const layout = rowLayout(lines, measured, 303);
   assert.deepEqual(rowLayout(onlyPair, measured, 303), layout);
-  assert.equal(layout.number, 34);
+  assert.equal(layout.number, 35);
   assert.equal(layout.unit, 16);
   assert.equal(layout.area % 2, 0);
   assert.equal(layout.showMeters, true);
@@ -61,8 +61,34 @@ test("row layout reserves 100% even for 8%, accommodates decimals and aligns tra
   ];
   const widths = new Map<string, number>(measured);
   widths.set(">99.9%", 45.5);
-  assert.equal(rowLayout([...lines, ...decimals], widths, 303).number, 46);
+  assert.equal(rowLayout([...lines, ...decimals], widths, 303).number, 47);
   assert(measureLabels(onlyPair, false).includes("100%"));
+});
+
+test("rounded text measurements leave room for the percent sign in both columns", () => {
+  const rows = [
+    ...lines,
+    {
+      name: "Antigravity",
+      qualifier: "Gemini",
+      provider: "antigravity",
+      values: [
+        { left: 100, label: "5h" },
+        { left: 36.2, label: "1w" },
+      ],
+    },
+  ];
+  const widths = new Map<string, number>(measured);
+  widths.set("Gemini", 38);
+  widths.set("36.2%", 37);
+  assert(measureLabels(rows, false).includes("36.2%"));
+  for (const available of [287, 303]) {
+    const layout = rowLayout(rows, widths, available);
+    assert.equal(layout.number, 38);
+    assert.equal(layout.stacked, false);
+    assert.equal(layout.showMeters, true);
+    assert.deepEqual(rowLayout(rows.toReversed(), widths, available), layout);
+  }
 });
 
 test("both layouts keep account numbers, multi-pool names and unknown text fallbacks", () => {

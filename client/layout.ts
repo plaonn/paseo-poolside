@@ -77,12 +77,15 @@ export function inlineLayout(rows: Line[], widths: Widths, available: number) {
 
 export function rowLayout(rows: Line[], widths: Widths, available: number) {
   const width = (label: string) => Math.ceil(widths.get(label) ?? 0);
-  const number = Math.max(
+  // onLayout can round a fractional text width down before we receive it.
+  // Take one pixel from every track to keep the two columns aligned.
+  const widest = Math.max(
     width("100%"),
     ...rows.flatMap((row) =>
       row.values.map((v) => (v.amount ? 0 : width(readingText(v)))),
     ),
   );
+  const number = widest + 1;
   const unit = Math.max(width("5h"), width("1w"));
   const count = rows.some((r) => r.values.length === 2) ? 2 : 1;
   const text = number + 4 + unit;

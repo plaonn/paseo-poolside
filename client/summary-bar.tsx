@@ -369,6 +369,7 @@ function Rows({
                       <Meter width={meter} left={v.left} color={c.foreground} />
                     )}
                   <Text
+                    numberOfLines={v.amount ? undefined : 1}
                     style={{
                       minWidth: v.amount ? 0 : number,
                       maxWidth: "100%",
