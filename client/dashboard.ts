@@ -18,18 +18,18 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 0 20px 20px;
+    padding: 12px 20px 20px;
     background: var(--bg);
     color: var(--fg);
     font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
     max-width: 680px;
     margin-inline: auto;
   }
-  header, .card-head, .card-title, .actions, .foot {
+  .card-head, .card-title, .foot {
     display: flex; align-items: center; gap: 8px;
   }
-  header { justify-content: space-between; padding: 5px 0; }
-  #meta { font-size: 12.5px; color: var(--dim); }
+  #meta { font-size: 12.5px; color: var(--dim); margin-bottom: 10px; }
+  #meta:empty { display: none; }
   .card {
     background: var(--card); border: 1px solid var(--border);
     border-radius: 9px; padding: 14px 16px; margin-bottom: 12px;
@@ -193,15 +193,12 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
     .stale-body { border-top-color: CanvasText; }
   }
   @media (max-width: 420px) {
-    body { padding: 0 12px 12px; }
+    body { padding: 10px 12px 12px; }
     .card { padding: 12px; }
     .grip { margin-left: -12px; width: 22px; }
   }
 </style>
-<header>
-  <div id="meta" role="status">Loading…</div>
-  <div class="actions"></div>
-</header>
+<div id="meta" role="status">Loading…</div>
 <div id="app"></div>
 <script>
 const FIVE_HOUR_S = 18000;
@@ -231,7 +228,7 @@ document.addEventListener("keydown", ev => {
 
 const T = IS_KO ? {
   lang: "ko",
-  title: "사용량",
+  title: "Poolside",
   loading: "불러오는 중…",
   loadErr: "데이터를 불러오지 못함",
   elapsed: e => "5시간 중 " + e + "% 경과",
@@ -282,7 +279,7 @@ const T = IS_KO ? {
   },
 } : {
   lang: "en",
-  title: "Usage",
+  title: "Poolside",
   loading: "Loading…",
   loadErr: "Failed to load usage data",
   elapsed: e => e + "% of 5h elapsed",
@@ -841,7 +838,7 @@ function iconSrc(svg) {
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(colored);
 }
 
-let dragging = false, refreshing = null, pinPending = false, pinsReady = false;
+let dragging = false, refreshing = null, refreshBusy = false, pinPending = false, pinsReady = false;
 function action(kind,label) {
   const button = el("button",kind);
   button.type = "button";
@@ -858,7 +855,6 @@ function action(kind,label) {
     grip:"M9 6h.01 M15 6h.01 M9 12h.01 M15 12h.01 M9 18h.01 M15 18h.01",
     refresh:"M21 4v6h-6 M21 10a9 9 0 1 0 0 5",
     pin:"M7 3h10v3l-2 1v5l4 3v2H5v-2l4-3V7L7 6Z M12 17v5",
-    settings:"M10 2h4l1 3 2 1 3-.5 2 3.5-2.2 2v2l2.2 2-2 3.5-3-.5-2 1-1 3h-4l-1-3-2-1-3 .5L2 15l2.2-2v-2L2 9l2-3.5L7 6l2-1Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"
   };
   path.setAttribute("d", paths[kind]);
   path.setAttribute("stroke","currentColor");
@@ -872,7 +868,7 @@ function action(kind,label) {
 }
 function syncButtons() {
   document.querySelectorAll(".refresh").forEach(b=>{
-    b.disabled = !!refreshing;
+    b.disabled = !!refreshing || refreshBusy;
     b.setAttribute("aria-busy",String(refreshing === b.dataset.target));
   });
   document.querySelectorAll(".pin").forEach(b=>b.disabled = pinPending || !pinsReady);
@@ -881,7 +877,7 @@ function refreshButton(target,label) {
   const b = action("refresh",label + (IS_KO ? " 갱신" : " refresh"));
   b.dataset.target = target;
   b.onclick = () => {
-    if (refreshing) return;
+    if (refreshing || refreshBusy) return;
     refreshing = target;
     syncButtons();
     window.parent.postMessage({refresh:target},"*");
@@ -901,9 +897,6 @@ function addPin(row,item) {
   };
   row.append(b);
 }
-const settings = action("settings",IS_KO ? "Poolside 설정" : "Poolside settings");
-settings.onclick = () => window.parent.postMessage("settings","*");
-document.querySelector(".actions").append(refreshButton("all",IS_KO ? "전체" : "All"),settings);
 
 function relocate(from, to) {
   const list = lastDoc.accounts;
@@ -1161,6 +1154,7 @@ window.addEventListener("message", ({data}) => {
   if (data.displayAs === "used" || data.displayAs === "remaining") displayAs = data.displayAs;
   if ("pinsReady" in data) pinsReady = data.pinsReady;
   if ("pinSaved" in data) pinPending = false;
+  if ("refreshBusy" in data) refreshBusy = !!data.refreshBusy;
   if ("refreshed" in data) refreshing = null;
   if (!dragging && data.doc) render(data.doc);
   syncButtons();

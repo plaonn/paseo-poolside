@@ -20,10 +20,19 @@ import { project } from "./project";
 import { changes } from "./changes";
 
 type Props = Pick<PluginHostProps, "host" | "theme"> & {
-  close: () => void;
-  openSettings: () => void;
+  onEscape: () => void;
+  refreshing: boolean;
+  setRefreshing: (busy: boolean) => void;
+  refreshNotice?: { seq: number; ok: boolean };
 };
-export function Panel({ theme, host, openSettings, close }: Props) {
+export function Panel({
+  theme,
+  host,
+  onEscape,
+  refreshing,
+  setRefreshing,
+  refreshNotice,
+}: Props) {
   const frame = useRef<HtmlFrameHandle>(null);
   const read = useRpc(readView),
     save = useRpc(saveOrder),
@@ -35,9 +44,19 @@ export function Panel({ theme, host, openSettings, close }: Props) {
   const [generation, setGeneration] = useState(0);
   const pending = useRef(Promise.resolve());
   const revision = useRef(0);
-  const refreshing = useRef(false);
+  const refreshingRef = useRef(refreshing);
+  refreshingRef.current = refreshing;
   const post = (fields: object) =>
     frame.current?.postMessage({ type: "poolside", ...fields });
+  useEffect(() => {
+    const reload = (id: string) => {
+      if (id === host.id) setGeneration((n) => n + 1);
+    };
+    changes.add(reload);
+    return () => {
+      changes.delete(reload);
+    };
+  }, [host.id]);
   useEffect(() => {
     if (!ready) return;
     let disposed = false;
@@ -77,8 +96,21 @@ export function Panel({ theme, host, openSettings, close }: Props) {
       failed: snapshot.failed,
       pinsReady: !!overrides,
       pinError: selection.status === "error",
+      refreshBusy: refreshing,
     });
-  }, [snapshot, ready, overrides, displayAs, theme.colors, selection.status]);
+  }, [
+    snapshot,
+    ready,
+    overrides,
+    displayAs,
+    theme.colors,
+    selection.status,
+    refreshing,
+  ]);
+  useEffect(() => {
+    if (!ready || !refreshNotice) return;
+    post({ refreshed: refreshNotice.ok, refreshBusy: refreshing });
+  }, [ready, refreshNotice, refreshing]);
 
   async function message(input: unknown) {
     if (input === "ready") {
@@ -86,24 +118,22 @@ export function Panel({ theme, host, openSettings, close }: Props) {
       return;
     }
     if (input === "close") {
-      close();
-      return;
-    }
-    if (input === "settings") {
-      openSettings();
+      onEscape();
       return;
     }
     if (!input || typeof input !== "object") return;
     if ("refresh" in input) {
       const target = targetSchema.safeParse(input.refresh);
-      if (!target.success || refreshing.current) return;
-      refreshing.current = true;
+      if (!target.success || refreshingRef.current) return;
+      refreshingRef.current = true;
+      setRefreshing(true);
       let ok = false;
       try {
         ok = (await refresh({ target: target.data })).ok;
       } catch {}
-      refreshing.current = false;
-      post({ refreshed: ok });
+      refreshingRef.current = false;
+      setRefreshing(false);
+      post({ refreshed: ok, refreshBusy: false });
       // A failed refresh may still return a retained host snapshot.
       setGeneration((n) => n + 1);
       changes.forEach((notify) => notify(host.id));

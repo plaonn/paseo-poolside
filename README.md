@@ -21,13 +21,13 @@ Both layouts use provider icons. Short labels distinguish pools such as Gemini a
 
 By default each pool gets a row. The name, percentage and period columns share minimum widths that scale with the interface font. The 5h and 1w bars shrink as the text needs more room. A single period gets the full reading area. On narrow screens, readings can move below the pool name or wrap as whole units.
 
-Enable **One-line summary** in **Settings → Plugins → Poolside** to fit multiple pools on a line. Poolside measures the whole entry before showing bars. As space shrinks it drops all bars together, then period labels on pairs, then the remaining period labels. Paired percentages always read 5h first and 1w second. Pools wrap as needed, with no line limit. Open the summary for full names and periods.
+Enable **One-line summary** from the gear menu in the **Poolside** dialog to fit multiple pools on a line. Poolside measures the whole entry before showing bars. As space shrinks it drops all bars together, then period labels on pairs, then the remaining period labels. Paired percentages always read 5h first and 1w second. Pools wrap as needed, with no line limit. Open the summary for full names and periods.
 
-Paseo saves these display options (**Percentages** and **One-line summary**) on the host and shares them across both entries, the usage dialog and connected clients. Percentages default to **Remaining** and can be switched to **Used** without changing built-in Paseo preferences. Each device still controls entry visibility in **Settings → Sidebar**.
+Paseo saves these display options (**Percentages** and **One-line summary**) on the host and shares them across both entries, the **Poolside** dialog and connected clients. Percentages default to **Remaining** and can be switched to **Used** without changing built-in Paseo preferences. The same menu also links to **Plugin settings**. Each device still controls entry visibility in **Settings → Sidebar**.
 
 ## Choose sidebar items
 
-Open either entry and use the pin beside a period or balance. All periods start pinned and balances start unpinned. Changes apply to both Poolside entries on this host and leave the built-in pins alone. The detail screen keeps every row. With everything unpinned, open **Poolside · —** to choose items again. The gear opens Poolside settings.
+Open either entry and use the pin beside a period or balance. All periods start pinned and balances start unpinned. Changes apply to both Poolside entries on this host and leave the built-in pins alone. The detail screen keeps every row. With everything unpinned, open **Poolside · —** to choose items again. The header gear opens display options and links to **Plugin settings**.
 
 ## Read the meters
 

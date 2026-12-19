@@ -1,84 +1,183 @@
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
 import {
   defineTranslations,
   useSettings,
   useTranslation,
+  type PluginSidebarItemProps,
 } from "@getpaseo/plugin/client";
 import {
-  SettingsCard,
-  SettingsSection,
-  SettingsSelect,
-  SettingsSwitch,
-  SettingsRow,
+  Icon,
   SettingsAction,
+  SettingsRow,
+  SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
-import { display } from "../shared/display";
+import { display, type DisplayAs } from "../shared/display";
 
 export const messages = defineTranslations({
   resources: {
     en: {
-      usage: "Usage",
+      brand: "Poolside",
       title: "Display",
+      options: "Options",
+      refreshAll: "Refresh all",
+      closeOptions: "Close options",
       displayAs: "Percentages",
       remaining: "Remaining",
       used: "Used",
       inline: "One-line summary",
+      pluginSettings: "Plugin settings",
       loading: "Loading…",
       retry: "Retry",
-      displayAsHint:
-        "Show remaining or used percentages across the sidebar and usage dialog on this host.",
       hint: "Show pools side by side when they fit. Applies to both sidebar entries on this host.",
     },
     ko: {
-      usage: "사용량",
+      brand: "Poolside",
       title: "표시",
+      options: "옵션",
+      refreshAll: "전체 갱신",
+      closeOptions: "옵션 닫기",
       displayAs: "백분율",
       remaining: "남음",
       used: "사용됨",
       inline: "한 줄 요약",
+      pluginSettings: "플러그인 설정",
       loading: "불러오는 중…",
       retry: "다시 시도",
-      displayAsHint:
-        "이 호스트의 사이드바와 사용량 화면에서 백분율을 남음 또는 사용됨으로 표시합니다.",
       hint: "공간이 있으면 여러 풀을 한 줄에 표시합니다. 이 호스트의 상·하단에 함께 적용됩니다.",
     },
   },
 });
 
+// Reserved for upcoming plugin settings; display options live in the usage popup.
 export function DisplaySettings() {
+  return null;
+}
+
+export function OptionsPopover({
+  theme,
+  close,
+  openSettings,
+}: {
+  theme: PluginSidebarItemProps["theme"];
+  close: () => void;
+  openSettings: () => void;
+}) {
   const settings = useSettings(display);
   const { t } = useTranslation(messages);
+  const [settingsHover, setSettingsHover] = useState(false);
+  const c = theme.colors;
+  const size = theme.fontSize?.sm ?? 13;
+  const ready = settings.status === "ready";
+
+  const saveDisplayAs = (displayAs: DisplayAs) => {
+    if (!ready || settings.saving || settings.values.displayAs === displayAs)
+      return;
+    void settings.save({ ...settings.values, displayAs }, settings.revision);
+  };
+
   return (
-    <SettingsSection title={t("title")}>
-      <SettingsCard>
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("closeOptions")}
+        onPress={close}
+        style={{
+          position: "absolute",
+          inset: 0,
+          zIndex: 10,
+        }}
+      />
+      <View
+        style={{
+          position: "absolute",
+          top: 6,
+          left: 16,
+          width: 312,
+          maxWidth: "92%",
+          backgroundColor: c.surface1,
+          borderWidth: 1,
+          borderColor: c.border,
+          borderRadius: 10,
+          overflow: "hidden",
+          zIndex: 11,
+          shadowColor: "#000",
+          shadowOpacity: 0.35,
+          shadowRadius: 16,
+          shadowOffset: { width: 0, height: 6 },
+        }}
+      >
         {settings.status === "loading" ? (
           <SettingsRow label={t("loading")} />
-        ) : settings.status !== "ready" || settings.saveError ? (
+        ) : !ready || settings.saveError ? (
           <SettingsAction
-            label={t("title")}
-            error={
-              settings.status === "ready" ? settings.saveError : settings.error
-            }
+            label={t("options")}
+            error={ready ? settings.saveError : settings.error}
             actionLabel={t("retry")}
             onPress={() => void settings.reload()}
           />
         ) : (
           <>
-            <SettingsSelect
-              label={t("displayAs")}
-              hint={t("displayAsHint")}
-              value={settings.values.displayAs}
-              options={[
-                { value: "remaining", label: t("remaining") },
-                { value: "used", label: t("used") },
-              ]}
-              disabled={settings.saving}
-              onValueChange={(displayAs) =>
-                void settings.save(
-                  { ...settings.values, displayAs },
-                  settings.revision,
-                )
-              }
-            />
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                paddingHorizontal: 16,
+                paddingVertical: 12,
+              }}
+            >
+              <Text
+                style={{
+                  color: c.foreground,
+                  fontSize: size,
+                  fontWeight: "500",
+                }}
+              >
+                {t("displayAs")}
+              </Text>
+              <View
+                style={{
+                  flexDirection: "row",
+                  backgroundColor: c.surface0,
+                  borderRadius: 7,
+                  padding: 2,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                }}
+              >
+                {(["remaining", "used"] as const).map((opt) => {
+                  const selected = settings.values.displayAs === opt;
+                  return (
+                    <Pressable
+                      key={opt}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected }}
+                      disabled={settings.saving}
+                      onPress={() => saveDisplayAs(opt)}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                        borderRadius: 5,
+                        backgroundColor: selected ? c.surface2 : "transparent",
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: size - 1,
+                          fontWeight: selected ? "600" : "400",
+                          color: selected ? c.foreground : c.foregroundMuted,
+                        }}
+                      >
+                        {t(opt)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+            <View style={{ height: 1, backgroundColor: c.border }} />
             <SettingsSwitch
               label={t("inline")}
               hint={t("hint")}
@@ -93,7 +192,38 @@ export function DisplaySettings() {
             />
           </>
         )}
-      </SettingsCard>
-    </SettingsSection>
+        <View style={{ height: 1, backgroundColor: c.border }} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("pluginSettings")}
+          onPress={openSettings}
+          onHoverIn={() => setSettingsHover(true)}
+          onHoverOut={() => setSettingsHover(false)}
+          style={({ pressed }) => ({
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 16,
+            paddingVertical: 11,
+            backgroundColor:
+              pressed || settingsHover ? c.surface2 : "transparent",
+          })}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Icon name="Settings" size={14} color={c.foregroundMuted} />
+            <Text
+              style={{
+                color: c.foreground,
+                fontSize: size,
+                fontWeight: "500",
+              }}
+            >
+              {t("pluginSettings")}
+            </Text>
+          </View>
+          <Icon name="ChevronRight" size={14} color={c.foregroundMuted} />
+        </Pressable>
+      </View>
+    </>
   );
 }
