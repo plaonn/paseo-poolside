@@ -292,13 +292,15 @@ export function rowLayout(
         maxWidth: available > 0 ? iconSize + budget : ("100%" as const),
       }
     : { width: identity, maxWidth: "100%" as const };
-  // A numeric basis at both levels prevents native Yoga from stretching
-  // each reading to the entire sidebar before distributing free space.
-  const flex = {
-    flexGrow: 1,
-    flexShrink: 0,
-    maxWidth: "100%",
-  } as const;
+  // Fabric can clone the loading cell with its computed flexBasis intact.
+  // Yoga resolves width afresh, even when the same cell gains a period label.
+  const flex = (width: number | "100%") =>
+    ({
+      width,
+      flexGrow: 1,
+      flexShrink: 0,
+      maxWidth: "100%",
+    }) as const;
   const groupBasis = result.cells.map((line) =>
     Math.max(0, ...line.map((cell) => cell.basis)),
   );

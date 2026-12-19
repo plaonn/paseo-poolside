@@ -40,7 +40,13 @@ function metrics(scale = 1) {
   ]);
 }
 
-function layout(width: number, scale = 1, count = 2, pending = false) {
+function layout(
+  width: number,
+  scale = 1,
+  count = 2,
+  pending = false,
+  fromLoading = false,
+) {
   const widths = metrics(scale);
   const line = { ...pool, values: pool.values.slice(0, count) };
   const measured = new Map(widths);
@@ -61,10 +67,12 @@ function layout(width: number, scale = 1, count = 2, pending = false) {
   }
   function reading(parent: Node, basis: number | "100%") {
     const n = child(parent);
-    n.setFlexBasis(basis);
-    n.setFlexGrow(slots.flex.flexGrow);
-    n.setFlexShrink(slots.flex.flexShrink);
-    n.setMaxWidth(slots.flex.maxWidth);
+    const style = slots.flex(basis);
+    assert.ok(!("flexBasis" in style));
+    n.setWidth(style.width);
+    n.setFlexGrow(style.flexGrow);
+    n.setFlexShrink(style.flexShrink);
+    n.setMaxWidth(style.maxWidth);
     return n;
   }
   try {
@@ -93,8 +101,23 @@ function layout(width: number, scale = 1, count = 2, pending = false) {
 
     const values = reading(root, slots.groupBasis[0]);
     row(values, valueGap);
-    const cells = slots.cells[0].map(({ basis, label, percentage }) => {
-      const cell = reading(values, slots.wrapped ? "100%" : basis);
+    let first: Node | undefined;
+    if (fromLoading) {
+      const loading = rowLayout(
+        [{ name: "Poolside", values: [{ label: "", pct: null }] }],
+        13,
+        widths,
+        width,
+      );
+      values.setWidth(loading.groupBasis[0]);
+      first = reading(values, loading.cells[0][0].basis);
+      root.calculateLayout(width, undefined, Yoga.DIRECTION_LTR);
+      values.setWidth(slots.groupBasis[0]);
+    }
+    const cells = slots.cells[0].map(({ basis, label, percentage }, i) => {
+      const target = slots.wrapped ? "100%" : basis;
+      const cell = i === 0 && first ? first : reading(values, target);
+      if (cell === first) cell.setWidth(slots.flex(target).width);
       cell.setJustifyContent(
         slots.meter ? Yoga.JUSTIFY_FLEX_START : Yoga.JUSTIFY_FLEX_END,
       );
@@ -276,4 +299,18 @@ test("a late loading event cannot discard measurements from the ready sidebar", 
   const next = recordWidth(ready, active, "13:75%", 29);
   assert.equal(next.get("13:Gemini"), 44);
   assert.equal(next.get("13:75%"), 29);
+});
+
+test("reusing the loading cell keeps both period boundaries aligned with fresh rows", () => {
+  for (const width of [391, 320, 223, 165, 120]) {
+    const reused = layout(width, 1, 2, false, true);
+    assert.deepEqual(reused, layout(width));
+    if (width === 391) {
+      const [five, week] = reused;
+      assert.equal(five.width, 157);
+      assert.equal(week.width, five.width);
+      assert.equal(week.track, five.track);
+      assert.equal(week.x, five.x + five.width + valueGap);
+    }
+  }
 });

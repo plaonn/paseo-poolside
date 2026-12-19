@@ -178,7 +178,7 @@ test("per-pool rows share one measured identity column and never measure themsel
   assert.equal(rows.match(/\.\.\.slots\.flex\b/g)?.length, 2);
   assert.doesNotMatch(
     rows,
-    /onLayout|inlineLabels|numberOfLines|ellipsizeMode|opacity: 0,/,
+    /onLayout|inlineLabels|numberOfLines|ellipsizeMode|opacity: 0,|flexBasis:/,
   );
   assert.doesNotMatch(
     source.slice(0, source.indexOf("function Measured(")),

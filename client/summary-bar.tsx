@@ -429,8 +429,7 @@ function Rows({
           <View
             style={{
               flexDirection: "row",
-              ...slots.flex,
-              flexBasis: slots.groupBasis[i],
+              ...slots.flex(slots.groupBasis[i]),
               flexWrap: "wrap",
               columnGap: valueGap,
               rowGap: 2,
@@ -445,8 +444,7 @@ function Rows({
                     flexDirection: "row",
                     alignItems: "center",
                     justifyContent: slots.meter ? "flex-start" : "flex-end",
-                    ...slots.flex,
-                    flexBasis: slots.wrapped ? "100%" : cell.basis,
+                    ...slots.flex(slots.wrapped ? "100%" : cell.basis),
                     gap: meterGap,
                   }}
                 >
