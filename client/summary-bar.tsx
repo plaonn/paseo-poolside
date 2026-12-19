@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   useRpc,
@@ -121,9 +121,34 @@ export function SummaryBar({
       })}
     >
       {inline ? (
-        <MeasuredInline rows={rows} size={size} colors={c} />
+        <Measured size={size} colors={c} labels={inlineLabels(rows)}>
+          {(widths, available, measured) => (
+            <Inline
+              rows={rows}
+              size={size}
+              colors={c}
+              widths={widths}
+              available={measured ? available : 0}
+            />
+          )}
+        </Measured>
       ) : (
-        <Rows rows={rows} size={size} colors={c} />
+        <Measured
+          size={size}
+          colors={c}
+          labels={[...new Set(rows.map(poolName).filter(Boolean))]}
+        >
+          {(widths, _available, measured) => {
+            // One shared identity column keeps every pool's meters aligned.
+            const names = rows.map((r) => Math.ceil(widths.get(poolName(r)) ?? 0));
+            const identity = !measured
+              ? undefined
+              : rows.some((r) => poolName(r))
+                ? iconSize + qualifierGap + Math.max(...names)
+                : iconSize;
+            return <Rows rows={rows} size={size} colors={c} identity={identity} />;
+          }}
+        </Measured>
       )}
     </Pressable>
   );
@@ -135,10 +160,16 @@ type ContentProps = {
   colors: PluginSidebarItemProps["theme"]["colors"];
 };
 
-function MeasuredInline(props: ContentProps) {
-  const { rows, size, colors } = props;
+function Measured({
+  size,
+  colors,
+  labels,
+  children,
+}: Pick<ContentProps, "size" | "colors"> & {
+  labels: string[];
+  children: (widths: Widths, available: number, measured: boolean) => ReactNode;
+}) {
   const [available, setAvailable] = useState(0);
-  const labels = inlineLabels(rows);
   // Measure using the same font and tabular digits as the visible values.
   const [metrics, setMetrics] = useState<Widths>(new Map());
   const ids = new Set(labels.map((label) => size + ":" + label));
@@ -190,7 +221,7 @@ function MeasuredInline(props: ContentProps) {
           })}
         </View>
       </View>
-      <Inline {...props} widths={widths} available={measured ? available : 0} />
+      {children(widths, available, measured)}
     </View>
   );
 }
@@ -199,12 +230,15 @@ function PoolIdentity({
   row,
   size,
   color,
+  text,
 }: {
   row: Line;
   size: number;
   color: string;
+  text?: string;
 }) {
-  const name = poolName(row);
+  const full = poolName(row);
+  const name = text ?? full;
   return (
     <View
       style={{
@@ -212,15 +246,27 @@ function PoolIdentity({
         alignItems: "center",
         gap: qualifierGap,
         maxWidth: "100%",
+        flexShrink: 1,
+        minWidth: 0,
       }}
     >
-      {row.icon ? (
-        <Icon icon={{ svg: row.icon }} size={iconSize} color={color} />
-      ) : row.provider ? (
-        <ProviderIcon provider={row.provider} size={iconSize} color={color} />
-      ) : null}
+      {(row.icon || row.provider) && (
+        <View style={{ width: iconSize, height: iconSize, flexShrink: 0 }}>
+          {row.icon ? (
+            <Icon icon={{ svg: row.icon }} size={iconSize} color={color} />
+          ) : (
+            <ProviderIcon
+              provider={row.provider!}
+              size={iconSize}
+              color={color}
+            />
+          )}
+        </View>
+      )}
       {!!name && (
         <Text
+          accessibilityLabel={full}
+          numberOfLines={1}
           style={{
             fontSize: size,
             color,
@@ -242,7 +288,7 @@ function Inline({
   size,
   colors: c,
 }: ContentProps & { widths: Widths; available: number }) {
-  const { mode, track } = inlineLayout(rows, widths, available);
+  const { mode, track, texts } = inlineLayout(rows, widths, available);
   const wrap = mode === "wrapped";
   const text = {
     fontSize: size,
@@ -272,7 +318,12 @@ function Inline({
               gap: iconGap,
             }}
           >
-            <PoolIdentity row={row} size={size} color={c.foregroundMuted} />
+            <PoolIdentity
+              row={row}
+              size={size}
+              color={c.foregroundMuted}
+              text={texts[i]}
+            />
             <View
               style={{
                 flexDirection: "row",
@@ -315,7 +366,12 @@ function Inline({
   );
 }
 
-function Rows({ rows, size, colors: c }: ContentProps) {
+function Rows({
+  rows,
+  size,
+  colors: c,
+  identity,
+}: ContentProps & { identity?: number }) {
   const slots = rowSlots(rows, size);
   const text = {
     fontSize: size,
@@ -332,18 +388,26 @@ function Rows({ rows, size, colors: c }: ContentProps) {
             opacity: row.retained ? 0.65 : 1,
             flexDirection: "row",
             alignItems: "center",
-            flexWrap: "wrap",
+            flexWrap: "nowrap",
             columnGap: iconGap,
-            rowGap: 2,
           }}
         >
-          <View style={{ minWidth: slots.identity, maxWidth: "100%" }}>
+          <View
+            style={{
+              flexBasis: identity,
+              flexGrow: 0,
+              flexShrink: 1,
+              minWidth: iconSize + qualifierGap + size * 2,
+              maxWidth: "100%",
+            }}
+          >
             <PoolIdentity row={row} size={size} color={c.foregroundMuted} />
           </View>
           <View
             style={{
               flexDirection: "row",
               flexGrow: 1,
+              flexShrink: 0,
               maxWidth: "100%",
               flexWrap: "wrap",
               gap: valueGap,

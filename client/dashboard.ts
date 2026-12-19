@@ -204,8 +204,12 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
 const FIVE_HOUR_S = 18000;
 const WEEK_S = 604800;
 const MIN_CUT_PCT = 2;             // denser ruler cuts would be unreadable
-const AGY_WINDOW_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
-const AGY_POOLS = [["gemini", "gemini-5h", "gemini-weekly"], ["3p", "3p-5h", "3p-weekly"]];
+// Pools are inferred from "<pool>-5h" / "<pool>-weekly" ids (keep in sync with shared/pools.ts).
+const POOL_ID = /^([a-z0-9]{1,16})-(5h|weekly)$/;
+const POOL_PRIORITY = ["gemini", "3p"];
+const poolRank = (k) => { const i = POOL_PRIORITY.indexOf(k); return i < 0 ? POOL_PRIORITY.length : i; };
+const poolKind = (id) => { const m = POOL_ID.exec(id || ""); return m ? m[2] : ""; };
+const agyOrder = (w) => { const m = POOL_ID.exec(w.id); return poolRank(m[1]) * 2 + (m[2] === "weekly" ? 1 : 0); };
 const IS_KO = (navigator.language || "").toLowerCase().startsWith("ko");
 let lastDoc = null, displayAs = "remaining";
 const openPools = new Set();
@@ -424,7 +428,7 @@ function displayWindows(a) {
   for (let i = 0; i < list.length; i++) {
     const w = list[i];
     const id = w && w.id;
-    if (id && AGY_WINDOW_ORDER.includes(id)) {
+    if (id && POOL_ID.test(id)) {
       if (seen.has(id)) return list;   // duplicate known ID: do not reorder
       seen.add(id);
       slots.push(i);
@@ -432,7 +436,7 @@ function displayWindows(a) {
     }
   }
   if (!known.length) return list;
-  known.sort((x, y) => AGY_WINDOW_ORDER.indexOf(x.id) - AGY_WINDOW_ORDER.indexOf(y.id));
+  known.sort((x, y) => agyOrder(x) - agyOrder(y));
   const out = list.slice();
   for (let i = 0; i < slots.length; i++) out[slots[i]] = known[i];
   return out;
@@ -515,9 +519,12 @@ function accountPools(a, windows) {
   const pools = [];
   const used = new Set();
   if (accountSource(a) === "antigravity") {
-    for (const [id, fId, wId] of AGY_POOLS) {
-      const five = windows.find(w => w && w.id === fId) || null;
-      const week = windows.find(w => w && w.id === wId) || null;
+    const ids = [];
+    for (const w of windows) { const m = w && POOL_ID.exec(w.id || ""); if (m && !ids.includes(m[1])) ids.push(m[1]); }
+    ids.sort((x, y) => poolRank(x) - poolRank(y));
+    for (const id of ids) {
+      const five = windows.find(w => w && w.id === id + "-5h") || null;
+      const week = windows.find(w => w && w.id === id + "-weekly") || null;
       if (five || week) {
         if (five) used.add(five);
         if (week) used.add(week);

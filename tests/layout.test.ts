@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   inlineLayout,
   poolName,
+  poolText,
   inlineLabels,
   rowSlots,
   iconSize,
@@ -37,7 +38,10 @@ const measured = new Map([
 
 test("the whole entry advances through wrap, values, compact labels, full labels and equal meters", () => {
   // 139px for the two icons, their values and gaps. Reserve 1px for rounding.
-  const layout = (width: number) => inlineLayout(lines, measured, width);
+  const layout = (width: number) => {
+    const { mode, track } = inlineLayout(lines, measured, width);
+    return { mode, track };
+  };
   assert.equal(layout(139).mode, "wrapped");
   assert.equal(layout(140).mode, "values");
   assert.equal(layout(160).mode, "compact");
@@ -154,7 +158,7 @@ test("icon-only rows leave space for meters and named pools share a minimum", ()
   assert(labels.includes(" 5h") && labels.includes(" 1w"));
 });
 
-test("per-pool rows render without measuring, clipping or duplicating labels", () => {
+test("per-pool rows share one measured identity column and never measure themselves", () => {
   const source = readFileSync(
     new URL("../client/summary-bar.tsx", import.meta.url),
     "utf8",
@@ -167,7 +171,45 @@ test("per-pool rows render without measuring, clipping or duplicating labels", (
     /onLayout|inlineLabels|numberOfLines|ellipsizeMode|opacity: 0,/,
   );
   assert.doesNotMatch(
-    source.slice(0, source.indexOf("function MeasuredInline(")),
-    /onLayout|inlineLabels\(/,
+    source.slice(0, source.indexOf("function Measured(")),
+    /onLayout/,
   );
+});
+
+test("pool names start short and grow with spare width before meters get it", () => {
+  const mk = (pool: string): Line => ({
+    name: "agy · " + pool,
+    provider: "agy",
+    account: "#1",
+    pool,
+    qualifier: "#1 " + pool,
+    values: [{ label: "5h", pct: 50 }],
+  });
+  const rows = [mk("Gemini")];
+  const widths = new Map<string, number>([
+    ["#1 Gemini", 60],
+    ["Gemini", 40],
+    ["Gemin…", 36],
+    ["Gemi…", 30],
+    ["Gem…", 24],
+    ["Ge…", 18],
+    ["G…", 12],
+    ["50%", 24],
+    [" 5h", 14],
+  ]);
+  const at = (w: number) => inlineLayout(rows, widths, w);
+  // Required width = icon 14 + gap 4 + name + gap 6 + value 24 + label 14 + one
+  // minimum meter 20, plus 1px rounding reserve. "#1 " adds 20 to the name.
+  const need = (name: number) => 14 + 4 + (20 + name) + 6 + 24 + 14 + 20 + 1;
+  const full = at(need(40));
+  assert.equal(full.mode, "meters");
+  assert.equal(full.texts[0], "#1 Gemini");
+  const mid = at(need(24) + 1);
+  assert.equal(mid.mode, "meters");
+  assert.equal(mid.texts[0], "#1 Gem…");
+  const tight = at(need(12));
+  assert.equal(tight.mode, "meters");
+  assert.equal(tight.texts[0], "#1 G…");
+  assert.ok(inlineLabels(rows).includes("Gem…"));
+  assert.equal(poolText(rows[0], 0), "#1 Gemini");
 });

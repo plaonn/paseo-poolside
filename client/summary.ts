@@ -1,4 +1,5 @@
 import { type DisplayAs } from "../shared/display";
+import { hasPools, poolLabel, pools } from "../shared/pools";
 import { FIVE, WEEK, type ViewData } from "../shared/report";
 import { project } from "./project";
 
@@ -10,6 +11,8 @@ export type Line = {
   icon?: string;
   provider?: string;
   qualifier?: string;
+  account?: string;
+  pool?: string;
 };
 
 export function readingText(value: Reading) {
@@ -60,34 +63,23 @@ export function summary(
         icon: card.icon,
         provider: card.source.startsWith("source-") ? undefined : card.source,
         qualifier: [account, pool].filter(Boolean).join(" "),
+        account,
+        pool,
       });
     }
     const used = new Set<(typeof card.windows)[number]>();
-    if (card.source === "antigravity") {
-      for (const [prefix, label] of [
-        ["gemini", "Gemini"],
-        ["3p", "3P"],
-      ]) {
-        const group = [prefix + "-5h", prefix + "-weekly"].flatMap((id) =>
-          card.windows.filter((m) => m.id === id),
-        );
-        if (
-          group.length &&
-          new Set(group.map((m) => m.id)).size === group.length &&
-          group.every(
-            (m) => m.durationSeconds === (m.id.endsWith("-5h") ? FIVE : WEEK),
-          )
-        ) {
-          group.forEach((m) => used.add(m));
-          add(group.filter((m) => m.pinned).map(read), label);
-        }
+    if (hasPools(card.source)) {
+      for (const p of pools(card.windows)) {
+        const group = [p.five, p.week].filter((m) => !!m);
+        group.forEach((m) => used.add(m));
+        add(group.filter((m) => m.pinned).map(read), poolLabel(p.pool));
       }
     }
     const rest = card.windows.filter((m) => !used.has(m));
     const short = rest.filter((m) => m.durationSeconds === FIVE);
     const week = rest.filter((m) => m.durationSeconds === WEEK);
     if (
-      card.source !== "antigravity" &&
+      !hasPools(card.source) &&
       short.length <= 1 &&
       week.length <= 1 &&
       (short.length || week.length)

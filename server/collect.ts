@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { FIVE, WEEK, fresh, type ViewData, type Meter } from "../shared/report";
+import { hasPools, isPoolWindow, poolPairs } from "../shared/pools";
 import { estimate, record, prune, type History } from "./ruler";
 
 const order = new Map([
@@ -85,33 +86,13 @@ function name(value: string | null | undefined, fallback: string) {
     ? s.slice(0, 256)
     : fallback;
 }
-// Dashboard's verified multi-pool exceptions. Never zip by order or text.
-const verified = new Map([
-  [
-    "antigravity",
-    [
-      ["gemini-5h", "gemini-weekly"],
-      ["3p-5h", "3p-weekly"],
-    ],
-  ],
-]);
 function pairs(source: string, windows: Window[]) {
+  if (hasPools(source))
+    return poolPairs(windows).map((p) => [p.five, p.week]);
   const five = windows.filter((w) => w.durationSeconds === FIVE),
     week = windows.filter((w) => w.durationSeconds === WEEK);
   if (new Set(windows.map((w) => w.id)).size !== windows.length) return [];
-  const known = verified.get(source);
-  if (!known)
-    return five.length === 1 && week.length === 1 ? [[five[0], week[0]]] : [];
-  if (
-    five.some((w) => !known.some(([id]) => id === w.id)) ||
-    week.some((w) => !known.some(([, id]) => id === w.id))
-  )
-    return [];
-  return known.flatMap(([f, w]) => {
-    const a = five.find((x) => x.id === f),
-      b = week.find((x) => x.id === w);
-    return a && b ? [[a, b]] : [];
-  });
+  return five.length === 1 && week.length === 1 ? [[five[0], week[0]]] : [];
 }
 export function collect(
   raw: unknown,
@@ -178,8 +159,7 @@ export function collect(
     const accountLabel = name(e.account?.label, "") || undefined;
     const meters: Meter[] = windows.map((w, i) => ({
       id:
-        e.sourceId === "antigravity" &&
-        verified.get(e.sourceId)?.flat().includes(w.id)
+        hasPools(e.sourceId) && isPoolWindow(w.id)
           ? w.id
           : "window-" + i,
       pinKey: hash("window", e.sourceId, e.id, w.id),

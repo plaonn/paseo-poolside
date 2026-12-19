@@ -14,9 +14,42 @@ export function poolName(row: Line) {
   return row.icon || row.provider ? row.qualifier || "" : row.name;
 }
 
-function identityWidth(row: Line, widths: Widths) {
+// Candidate pool names from full to one character plus an ellipsis. Only the
+// pool part ever shrinks; account numbers stay whole so accounts remain
+// distinguishable.
+export function poolSteps(pool: string) {
+  const chars = [...pool];
+  const out = [pool];
+  for (let k = chars.length - 1; k >= 1; k--)
+    out.push(chars.slice(0, k).join("") + "…");
+  return out;
+}
+export function shortPool(pool: string) {
+  return poolSteps(pool).at(-1)!;
+}
+function shrinkable(row: Line) {
+  return !!(row.icon || row.provider) && !!row.pool;
+}
+export function poolText(row: Line, step = 0) {
   const name = poolName(row);
-  const label = Math.ceil(widths.get(name) ?? 0);
+  if (!step || !shrinkable(row)) return name;
+  const steps = poolSteps(row.pool!);
+  return [row.account, steps[Math.min(step, steps.length - 1)]]
+    .filter(Boolean)
+    .join(" ");
+}
+function stepCount(row: Line) {
+  return shrinkable(row) ? poolSteps(row.pool!).length : 1;
+}
+
+function identityWidth(row: Line, widths: Widths, step = 0) {
+  const name = poolName(row);
+  let label = Math.ceil(widths.get(name) ?? 0);
+  if (step && shrinkable(row)) {
+    const steps = poolSteps(row.pool!);
+    const w = (t: string) => Math.ceil(widths.get(t) ?? 0);
+    label = Math.max(0, label - w(row.pool!) + w(steps[Math.min(step, steps.length - 1)]));
+  }
   if (!row.icon && !row.provider) return label;
   return iconSize + (name ? qualifierGap + label : 0);
 }
@@ -32,6 +65,9 @@ export function inlineLabels(rows: Line[]) {
   const labels = new Set<string>();
   for (const row of rows) {
     labels.add(poolName(row));
+    if (row.pool) {
+      for (const t of poolSteps(row.pool)) labels.add(t);
+    }
     for (const v of row.values) {
       labels.add(readingText(v));
       labels.add(" " + v.label);
@@ -42,8 +78,45 @@ export function inlineLabels(rows: Line[]) {
   return [...labels];
 }
 
+const rank: Record<Mode, number> = {
+  wrapped: 0,
+  values: 1,
+  compact: 2,
+  labels: 3,
+  meters: 4,
+};
+
 // Decide once per sidebar entry. All tracks share the remaining width.
+// Start with every pool name at its shortest, then give spare width back to
+// the names (shortest first, one step at a time) while the mode does not get
+// worse. Whatever is still left goes to the meters.
 export function inlineLayout(rows: Line[], widths: Widths, available: number) {
+  const steps = rows.map((r) => stepCount(r) - 1);
+  const base = evaluate(rows, widths, available, steps);
+  const frozen = new Set<number>();
+  for (;;) {
+    let pick = -1;
+    for (let i = 0; i < rows.length; i++) {
+      if (steps[i] <= 0 || frozen.has(i)) continue;
+      if (pick < 0 || steps[i] > steps[pick]) pick = i;
+    }
+    if (pick < 0) break;
+    steps[pick]--;
+    if (rank[evaluate(rows, widths, available, steps).mode] < rank[base.mode]) {
+      steps[pick]++;
+      frozen.add(pick);
+    }
+  }
+  const result = evaluate(rows, widths, available, steps);
+  return { ...result, texts: rows.map((r, i) => poolText(r, steps[i])) };
+}
+
+function evaluate(
+  rows: Line[],
+  widths: Widths,
+  available: number,
+  steps: number[],
+) {
   // Round each fragment up. Native layout events can round fractional glyph
   // widths down, which would move the last pool to a new line with meters.
   const width = (label: string) => Math.ceil(widths.get(label) ?? 0);
@@ -51,8 +124,8 @@ export function inlineLayout(rows: Line[], widths: Widths, available: number) {
   let labels = 0,
     compact = 0,
     meters = 0;
-  for (const row of rows) {
-    values += identityWidth(row, widths) + iconGap;
+  rows.forEach((row, r) => {
+    values += identityWidth(row, widths, steps[r]) + iconGap;
     row.values.forEach((v, i) => {
       values += (i ? valueGap : 0) + width(readingText(v));
       const labelWidth = width(" " + v.label);
@@ -60,7 +133,7 @@ export function inlineLayout(rows: Line[], widths: Widths, available: number) {
       if (period(v.label, row.values.length, "compact")) compact += labelWidth;
       if (v.pct !== null) meters++;
     });
-  }
+  });
   available = Math.floor(available) - 1;
   const room = available - values - labels;
   let mode: Mode;
