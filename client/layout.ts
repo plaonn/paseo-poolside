@@ -10,6 +10,21 @@ export const minMeter = 16;
 export type Mode = "meters" | "labels" | "compact" | "values" | "wrapped";
 export type Widths = ReadonlyMap<string, number>;
 
+// Layout events can arrive after the loading placeholder has been replaced.
+// Only the currently mounted labels may update or prune the measurement cache.
+export function recordWidth(
+  previous: Widths,
+  active: ReadonlySet<string>,
+  id: string,
+  width: number,
+): Widths {
+  if (!active.has(id) || !(width > 0) || previous.get(id) === width)
+    return previous;
+  const next = new Map([...previous].filter(([key]) => active.has(key)));
+  next.set(id, width);
+  return next;
+}
+
 export function poolName(row: Line) {
   return row.icon || row.provider ? row.qualifier || "" : row.name;
 }
@@ -195,17 +210,25 @@ export function rowLayout(
   // Round text columns separately so Yoga cannot round the final label past its cell.
   const periodWidth = Math.ceil(slots.period);
   const candidates = rows.map(rowNames);
-  // Native text layout callbacks can arrive separately or report zero. A
-  // missing label must not erase a known container width or cost zero space.
+  // Let native text size pending names directly in the shared column.
   const nameWidth = (text: string) =>
-    text
-      ? qualifierGap +
-        Math.ceil(widths.get(text) || [...text].length * size) +
-        1
-      : 0;
+    text ? qualifierGap + Math.ceil(widths.get(text) || 0) + 1 : 0;
+  // Skip unmeasured abbreviations. If even the full name is pending,
+  // allow room for a short label when choosing a mode, without assigning
+  // that width to the column. Native ellipsis handles the remaining limit.
+  const choices = candidates.map((names) =>
+    widths.get(names[0])
+      ? names.filter((name) => widths.get(name))
+      : [names[0]],
+  );
   const minimum = Math.max(
     0,
-    ...candidates.map((names) => Math.min(...names.map(nameWidth))),
+    ...choices.map((names, i) => {
+      if (!names[0] || widths.get(names[0]))
+        return Math.min(...names.map(nameWidth));
+      const prefix = rows[i].account?.length ?? 0;
+      return qualifierGap + (prefix + 2) * size + 1;
+    }),
   );
   const room =
     available > 0 ? Math.floor(available) - iconGap - iconSize : Infinity;
@@ -256,10 +279,19 @@ export function rowLayout(
   if (result.needed + minimum > room) result = plan(0, "wrapped");
 
   const budget = Math.max(room - result.needed, minimum);
-  const texts = candidates.map(
+  const texts = choices.map(
     (names) => names.find((name) => nameWidth(name) <= budget) ?? names[0],
   );
   const identity = iconSize + Math.max(0, ...texts.map(nameWidth));
+  const pending = [
+    ...new Set(texts.filter((text) => text && !widths.get(text))),
+  ];
+  const identityStyle = pending.length
+    ? {
+        minWidth: identity,
+        maxWidth: available > 0 ? iconSize + budget : ("100%" as const),
+      }
+    : { width: identity, maxWidth: "100%" as const };
   // A numeric basis at both levels prevents native Yoga from stretching
   // each reading to the entire sidebar before distributing free space.
   const flex = {
@@ -270,5 +302,14 @@ export function rowLayout(
   const groupBasis = result.cells.map((line) =>
     Math.max(0, ...line.map((cell) => cell.basis)),
   );
-  return { ...result, period: periodWidth, flex, groupBasis, identity, texts };
+  return {
+    ...result,
+    period: periodWidth,
+    flex,
+    groupBasis,
+    identity,
+    identityStyle,
+    pending,
+    texts,
+  };
 }

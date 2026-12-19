@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   useRpc,
@@ -12,6 +12,7 @@ import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
   inlineLayout,
   poolName,
+  recordWidth,
   rowLayout,
   rowLabels,
   inlineLabels,
@@ -169,6 +170,11 @@ function Measured({
   // Measure using the same font and tabular digits as the visible values.
   const [metrics, setMetrics] = useState<Widths>(new Map());
   const ids = new Set(labels.map((label) => size + ":" + label));
+  // An event from an old set of readings must not evict newer widths.
+  const currentIds = useRef(ids);
+  useLayoutEffect(() => {
+    currentIds.current = ids;
+  });
   const measured = labels.every((label) => metrics.has(size + ":" + label));
   const widths = new Map(
     labels.map((label) => [label, metrics.get(size + ":" + label) ?? 0]),
@@ -188,34 +194,32 @@ function Measured({
         style={{
           position: "absolute",
           opacity: 0,
-          height: 0,
+          left: 0,
+          right: 0,
+          top: 0,
+          flexDirection: "row",
+          alignItems: "flex-start",
           overflow: "hidden",
-          width: "100%",
         }}
       >
-        <View style={{ width: 10000, alignItems: "flex-start" }}>
-          {labels.map((label) => {
-            const id = size + ":" + label;
-            return (
-              <Text
-                key={id}
-                style={text}
-                onLayout={(e) => {
-                  const w = e.nativeEvent.layout.width;
-                  if (!w) return;
-                  setMetrics((old) => {
-                    if (old.get(id) === w) return old;
-                    const next = new Map([...old].filter(([k]) => ids.has(k)));
-                    next.set(id, w);
-                    return next;
-                  });
-                }}
-              >
-                {label}
-              </Text>
-            );
-          })}
-        </View>
+        {labels.map((label) => {
+          const id = size + ":" + label;
+          return (
+            <View
+              key={id}
+              collapsable={false}
+              style={{ flexShrink: 0 }}
+              onLayout={(e) => {
+                const w = e.nativeEvent.layout.width;
+                const active = currentIds.current;
+                setMetrics((old) => recordWidth(old, active, id, w));
+              }}
+            >
+              {/* Keep leading spaces in inline period labels when measuring on web. */}
+              <Text style={text}>{label}</Text>
+            </View>
+          );
+        })}
       </View>
       {children(widths, available, measured)}
     </View>
@@ -362,6 +366,29 @@ function Inline({
   );
 }
 
+// If a native layout event is delayed or missing, let the text engine
+// reserve the widest pending name in every row, without another callback.
+function PendingNames({ names, size }: { names: string[]; size: number }) {
+  if (!names.length) return null;
+  return (
+    <View
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      aria-hidden
+      style={{
+        height: 0,
+        overflow: "hidden",
+        marginLeft: iconSize + qualifierGap + 1,
+      }}
+    >
+      <Text style={{ fontSize: size, fontVariant: ["tabular-nums"] }}>
+        {names.join("\n")}
+      </Text>
+    </View>
+  );
+}
+
 function Rows({
   rows,
   size,
@@ -390,12 +417,8 @@ function Rows({
             rowGap: 2,
           }}
         >
-          <View
-            style={{
-              flexBasis: slots.identity,
-              maxWidth: "100%",
-            }}
-          >
+          <View style={slots.identityStyle}>
+            <PendingNames names={slots.pending} size={size} />
             <PoolIdentity
               row={row}
               size={size}
@@ -421,7 +444,7 @@ function Rows({
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
-                    justifyContent: "flex-end",
+                    justifyContent: slots.meter ? "flex-start" : "flex-end",
                     ...slots.flex,
                     flexBasis: slots.wrapped ? "100%" : cell.basis,
                     gap: meterGap,

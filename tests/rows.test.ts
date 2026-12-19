@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import Yoga, { type Node } from "yoga-layout";
 import {
+  iconSize,
+  qualifierGap,
   iconGap,
   meterGap,
   minMeter,
   rowLabels,
+  recordWidth,
   rowLayout,
   valueGap,
 } from "../client/layout";
@@ -37,10 +40,12 @@ function metrics(scale = 1) {
   ]);
 }
 
-function layout(width: number, scale = 1, count = 2) {
+function layout(width: number, scale = 1, count = 2, pending = false) {
   const widths = metrics(scale);
   const line = { ...pool, values: pool.values.slice(0, count) };
-  const slots = rowLayout([line], 13, widths, width);
+  const measured = new Map(widths);
+  if (pending) measured.delete("Gemini");
+  const slots = rowLayout([line], 13, measured, width);
   const config = Yoga.Config.create();
   config.setErrata(Yoga.ERRATA_ALL); // React Native defaults, including StretchFlexBasis
   const root = Yoga.Node.create(config);
@@ -68,13 +73,31 @@ function layout(width: number, scale = 1, count = 2) {
       slots.wrapped ? Yoga.ALIGN_FLEX_START : Yoga.ALIGN_CENTER,
     );
     const name = child(root);
-    name.setFlexBasis(slots.identity);
-    name.setHeight(16);
+    name.setMaxWidth(slots.identityStyle.maxWidth);
+    if (slots.identityStyle.width !== undefined) {
+      name.setWidth(slots.identityStyle.width);
+    } else {
+      name.setMinWidth(slots.identityStyle.minWidth);
+      const sizer = child(name);
+      sizer.setMargin(Yoga.EDGE_LEFT, iconSize + qualifierGap + 1);
+      sizer.setHeight(0);
+      sizer.setOverflow(Yoga.OVERFLOW_HIDDEN);
+      child(sizer).setMeasureFunc(() => ({
+        width: Math.max(...slots.pending.map((text) => widths.get(text)!)),
+        height: 16,
+      }));
+    }
+    const visible = child(name);
+    visible.setHeight(16);
+    visible.setWidth(iconSize); // icon-only row shares the widest label
+
     const values = reading(root, slots.groupBasis[0]);
     row(values, valueGap);
     const cells = slots.cells[0].map(({ basis, label, percentage }) => {
       const cell = reading(values, slots.wrapped ? "100%" : basis);
-      cell.setJustifyContent(Yoga.JUSTIFY_FLEX_END);
+      cell.setJustifyContent(
+        slots.meter ? Yoga.JUSTIFY_FLEX_START : Yoga.JUSTIFY_FLEX_END,
+      );
       cell.setFlexDirection(Yoga.FLEX_DIRECTION_ROW);
       cell.setGap(Yoga.GUTTER_COLUMN, meterGap);
       const meter = slots.meter ? child(cell) : null;
@@ -103,6 +126,11 @@ function layout(width: number, scale = 1, count = 2) {
       const end = cell.getComputedLeft() + cell.getComputedWidth();
       assert.ok(end <= values.getComputedWidth());
       return {
+        x:
+          values.getComputedLeft() +
+          cell.getComputedLeft() +
+          (meter?.getComputedLeft() ?? 0),
+        track: meter?.getComputedWidth(),
         y: cell.getComputedTop(),
         width: cell.getComputedWidth(),
         text: slots.texts[0],
@@ -221,4 +249,31 @@ test("only known 5h and 1w pairs hide periods, even with mixed single windows", 
     fallback.cells[0].map((c) => c.label),
     ["1w", "5h"],
   );
+});
+
+test("pending Gemini uses its glyph width and leaves the same tracks as a measured row", () => {
+  for (const width of [320, 391, 457]) {
+    const actual = layout(width, 1, 2, true);
+    assert.deepEqual(actual, layout(width));
+    assert.equal(actual[0].x, 14 + 4 + 44 + 1 + iconGap);
+    assert.ok(Math.abs(actual[0].track! - actual[1].track!) <= 1);
+  }
+  const widths = metrics();
+  widths.delete("Gem…");
+  const slots = rowLayout([pool], 13, widths, 239);
+  assert.equal(slots.texts[0], "Ge…");
+  assert.deepEqual(slots.pending, []);
+});
+
+test("a late loading event cannot discard measurements from the ready sidebar", () => {
+  const active = new Set(["13:Gemini", "13:3P", "13:75%"]);
+  const ready = new Map([
+    ["13:Gemini", 44],
+    ["13:3P", 16],
+  ]);
+  assert.equal(recordWidth(ready, active, "13:Poolside", 50), ready);
+  assert.equal(recordWidth(ready, active, "13:Gemini", 0), ready);
+  const next = recordWidth(ready, active, "13:75%", 29);
+  assert.equal(next.get("13:Gemini"), 44);
+  assert.equal(next.get("13:75%"), 29);
 });
