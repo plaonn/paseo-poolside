@@ -8,6 +8,7 @@ import {
   poolText,
   inlineLabels,
   rowSlots,
+  rowLayout,
   iconSize,
   period,
 } from "../client/layout";
@@ -140,15 +141,19 @@ test("both layouts keep account numbers, multi-pool names and unknown text fallb
 });
 
 test("icon-only rows leave space for meters and named pools share a minimum", () => {
-  const icons = rowSlots(lines, 12);
+  const widths = new Map([["Gemini", 44], ["3P", 16]]);
+  const layout = (rows: Line[]) => rowLayout(rows, 12, widths, 320);
+  const icons = layout(lines);
   assert.equal(icons.identity, iconSize);
   const pools = [
     ...lines,
     { ...lines[0], qualifier: "Gemini" },
     { ...lines[0], qualifier: "3P" },
   ];
-  assert.ok(rowSlots(pools, 12).identity > icons.identity);
-  assert.deepEqual(rowSlots(pools, 12), rowSlots(pools.toReversed(), 12));
+  assert.ok(layout(pools).identity > icons.identity);
+  assert.equal(layout(pools).identity, layout(pools.toReversed()).identity);
+  const reversed = layout(pools.toReversed());
+  assert.deepEqual(layout(pools).texts, reversed.texts.reverse());
   const labels = inlineLabels(pools);
   assert(
     labels.includes("Gemini") &&

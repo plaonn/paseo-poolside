@@ -12,7 +12,7 @@ import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
   inlineLayout,
   poolName,
-  rowSlots,
+  rowLayout,
   rowLabels,
   inlineLabels,
   period,
@@ -135,8 +135,14 @@ export function SummaryBar({
         </Measured>
       ) : (
         <Measured size={size} colors={c} labels={rowLabels(rows)}>
-          {(widths) => (
-            <Rows rows={rows} size={size} colors={c} widths={widths} />
+          {(widths, available, measured) => (
+            <Rows
+              rows={rows}
+              size={size}
+              colors={c}
+              widths={widths}
+              available={measured ? available : 0}
+            />
           )}
         </Measured>
       )}
@@ -361,8 +367,9 @@ function Rows({
   size,
   colors: c,
   widths,
-}: ContentProps & { widths: Widths }) {
-  const slots = rowSlots(rows, size, widths);
+  available,
+}: ContentProps & { widths: Widths; available: number }) {
+  const slots = rowLayout(rows, size, widths, available);
   const text = {
     fontSize: size,
     color: c.foreground,
@@ -389,7 +396,12 @@ function Rows({
               maxWidth: "100%",
             }}
           >
-            <PoolIdentity row={row} size={size} color={c.foregroundMuted} />
+            <PoolIdentity
+              row={row}
+              size={size}
+              color={c.foregroundMuted}
+              text={slots.texts[i]}
+            />
           </View>
           <View
             style={{

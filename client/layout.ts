@@ -148,8 +148,17 @@ function evaluate(
   };
 }
 
+// Measure the complete label, including the account prefix, in the same font
+// as the row. An ellipsis can be wider than the characters it replaces.
+function rowNames(row: Line) {
+  if (!shrinkable(row)) return [poolName(row)];
+  return poolSteps(row.pool!).map((part) =>
+    [row.account, part].filter(Boolean).join(" "),
+  );
+}
+
 export function rowLabels(rows: Line[]) {
-  const labels = new Set(rows.map(poolName));
+  const labels = new Set(rows.flatMap(rowNames));
   for (const { values } of rows) {
     for (const v of values) {
       if (!v.amount) labels.add(readingText(v));
@@ -163,7 +172,6 @@ export function rowLabels(rows: Line[]) {
 // Shared minimums in type-relative units. Text keeps its intrinsic width
 // when a font, accessibility scale or longer label needs more room.
 export function rowSlots(rows: Line[], size: number, widths?: Widths) {
-  const names = rows.map(poolName).filter(Boolean);
   const width = (s: string) => Math.ceil(widths?.get(s) ?? 0);
   const values = rows.flatMap((row) => row.values);
   const bounds = values.some(
@@ -174,9 +182,6 @@ export function rowSlots(rows: Line[], size: number, widths?: Widths) {
     ...values.map((v) => (v.amount ? 0 : width(readingText(v))))
   );
   const period = Math.max(size * 1.5, ...values.map((v) => width(v.label)));
-  const identity = names.length
-    ? iconSize + qualifierGap + Math.max(size * 2, ...names.map(width))
-    : iconSize;
   // Yoga's native stretch behavior can resolve an auto basis to the entire
   // sidebar at both nesting levels. Start each at one complete reading and
   // distribute only the space left after the identity and gaps.
@@ -187,5 +192,32 @@ export function rowSlots(rows: Line[], size: number, widths?: Widths) {
     flexShrink: 0,
     maxWidth: "100%",
   } as const;
-  return { identity, percentage, period, flex };
+  return { percentage, period, flex };
+}
+
+export function rowLayout(
+  rows: Line[],
+  size: number,
+  widths: Widths,
+  available: number,
+) {
+  const slots = rowSlots(rows, size, widths);
+  const count = Math.max(1, ...rows.map((r) => r.values.length));
+  const readings = count * slots.flex.flexBasis + (count - 1) * valueGap;
+  const candidates = rows.map(rowNames);
+  const width = (text: string) =>
+    // Rounded layout events can undershoot a glyph by a fraction of a pixel.
+    text ? qualifierGap + Math.ceil(widths.get(text) ?? 0) + 1 : 0;
+
+  // Keep the shared column wide enough for every account. If even the
+  // narrowest names cannot keep both periods together, let Yoga wrap them.
+  const budget = Math.max(
+    Math.floor(available) - readings - iconGap - iconSize,
+    ...candidates.map((names) => Math.min(...names.map(width))),
+  );
+  const texts = candidates.map((names) =>
+    names.find((name) => width(name) <= budget) ?? names[0],
+  );
+  const identity = iconSize + Math.max(0, ...texts.map(width));
+  return { ...slots, identity, texts };
 }
