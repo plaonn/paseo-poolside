@@ -1,7 +1,7 @@
 import { FIVE, WEEK, fresh, type ViewData } from "../shared/report";
 import { project } from "./project";
 
-export type Reading = { label: string; left: number | null };
+export type Reading = { label: string; left: number | null; amount?: string };
 export type Line = {
   name: string;
   values: Reading[];
@@ -10,6 +10,9 @@ export type Line = {
   qualifier?: string;
 };
 
+export function readingText(value: Reading) {
+  return value.amount ?? percent(value.left);
+}
 export function percent(value: number | null) {
   if (value === null) return "—";
   if (value > 0 && value < 0.1) return "<0.1%";
@@ -18,8 +21,12 @@ export function percent(value: number | null) {
 }
 
 // Keep distinct windows even when more than one pool belongs to the same login.
-export function summary(data: ViewData, now: number): Line[] {
-  const doc = project(data);
+export function summary(
+  data: ViewData,
+  now: number,
+  overrides: string[] = [],
+): Line[] {
+  const doc = project(data, overrides);
   if (!doc) return [];
   return doc.accounts.flatMap((card) => {
     const live =
@@ -44,6 +51,7 @@ export function summary(data: ViewData, now: number): Line[] {
     const rows: Line[] = [];
     const account = card.name.match(/ #(\d+)$/)?.[0].trim() ?? "";
     function add(values: Reading[], pool = "") {
+      if (!values.length) return;
       rows.push({
         name: pool ? card.name + " · " + pool : card.name,
         values,
@@ -69,7 +77,7 @@ export function summary(data: ViewData, now: number): Line[] {
           )
         ) {
           group.forEach((m) => used.add(m));
-          add(group.map(read), label);
+          add(group.filter((m) => m.pinned).map(read), label);
         }
       }
     }
@@ -84,14 +92,26 @@ export function summary(data: ViewData, now: number): Line[] {
     ) {
       const pair = [...short, ...week];
       pair.forEach((m) => used.add(m));
-      add(pair.map(read));
+      add(pair.filter((m) => m.pinned).map(read));
     }
     for (const m of rest) {
-      if (used.has(m)) continue;
+      if (!m.pinned || used.has(m)) continue;
       const v = read(m);
       add([{ ...v, label: v.label === m.label ? "" : v.label }], m.label);
     }
-    if (!rows.length) add([{ label: "", left: null }]);
+    for (const b of card.balances ?? []) {
+      if (!b.pinned) continue;
+      const amount =
+        live && b.remaining !== null && (b.reset == null || b.reset > now)
+          ? b.unit === "usd"
+            ? "$" + b.remaining
+            : String(b.remaining) +
+              (b.unit && b.unit !== b.label.toLowerCase() ? " " + b.unit : "")
+          : "—";
+      add([{ label: "", left: null, amount }], b.label);
+    }
+    if (!rows.length && !card.windows.length && !card.balances?.length)
+      add([{ label: "", left: null }]);
     return rows;
   });
 }

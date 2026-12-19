@@ -1,6 +1,6 @@
 # Poolside
 
-Poolside is a read-only usage panel for Paseo. It shows remaining allowances, reset countdowns and a measured weekly scale for matching five-hour windows. It runs on the selected host without a separate dashboard service.
+Poolside is a usage panel for Paseo. It shows remaining allowances, reset countdowns and a measured weekly scale for matching five-hour windows. It runs on the selected host without a separate dashboard service.
 
 ## Install
 
@@ -23,6 +23,10 @@ Enable **One-line summary** in **Settings → Plugins → Poolside** to fit mult
 
 Paseo saves this option on the host and shares it across both entries and connected clients. Each device still controls entry visibility in **Settings → Sidebar**.
 
+## Choose sidebar items
+
+Open either entry and use the pin beside a period or balance. All periods start pinned and balances start unpinned. Changes apply to both Poolside entries on this host and leave the built-in pins alone. The detail screen keeps every row. With everything unpinned, open **Poolside · —** to choose items again. The gear opens Poolside settings.
+
 ## Read the meters
 
 Both sidebar entries show the remaining percentages for each pool and add neutral bars when space permits. A dash indicates a missing or outdated reading. Open either entry to see the same dashboard. Select a five-hour or weekly row for details. Drag a card by its handle or focus the handle and use the up and down arrow keys to change the order. The host saves the order for all its clients in `plugin-data/poolside/card-order.json` using hashed identifiers. The isolated HTML frame has no network or persistent browser storage.
@@ -34,13 +38,13 @@ Both sidebar entries show the remaining percentages for each pool and add neutra
 
 ## Collection and privacy
 
-The server plugin runs a normal `paseo usage ls --json` at startup and every minute, including while the panel is closed. It targets the daemon home. Paseo may fetch automatic sources after cache expiry. Manual sources can remain unfetched. Poolside never requests a forced refresh, starts an agent or sends a model prompt. The sidebar and panel read the host's in-memory view.
+The server plugin runs a normal `paseo usage ls --json` at startup and every minute, including while the panel is closed. It targets the daemon home. Paseo may fetch automatic sources after cache expiry. Manual sources can remain unfetched. Only pressing a refresh button requests a forced refresh. The top button runs `usage ls --refresh --json` for all reports, including manual sources. The card button uses `usage inspect <report-id> --refresh --json`. Paseo 0.21.3 performs a normal list before refreshing that report. These requests can contact providers. Poolside never starts an agent or sends a model prompt. The sidebar and detail screen otherwise read the host's in-memory view. If a fetch fails, the card can show Paseo's last successful reading with a warning. Retained data never advances the scale.
 
 The legacy public SDK list omits report IDs, per-report success times and unfetched reports. Poolside uses the common CLI instead. It pairs one unambiguous 5h and 7d window per report. Multi-pool reports require a verified mapping. The only exception table comes from the dashboard and matches Antigravity's separate Gemini and third-party window IDs. Unknown combinations still show individual meters.
 
 Only a newer provider observation (or successful fetch timestamp if observation time is absent) advances paired history. Changing reset times split measurements. Saturated endpoints and discontinuities do not become consumption deltas. Different reports, plans and window IDs have separate histories.
 
-History lives in `plugin-data/poolside/history-v1.json` under the host's Paseo home. The file contains hashed keys, numerical segment endpoints, flags and sample counts. It retains up to 80 segments per pair and prunes segments older than 14 days on successful reads. Counts are cumulative while a pair is retained. Treat usage timing as private. The app receives source and window labels, filtered icons, recognized plan tiers, numeric balances and meter data. Account fields, report IDs, raw errors and CLI output are excluded from the view. Poolside has no external upload endpoint.
+History lives in `plugin-data/poolside/history-v1.json` under the host's Paseo home. The file contains hashed keys, numerical segment endpoints, flags and sample counts. It retains up to 80 segments per pair and prunes segments older than 14 days on successful reads. Counts are cumulative while a pair is retained. Treat usage timing as private. Clients on this host can see provider labels, plans, filtered icons, balances and meters. The detail screen also shows provider-supplied account labels (which may be email addresses) and display details. Be mindful of this when sharing screenshots. Poolside keeps these labels out of its history, order file and pin preferences. Pins use hashed report and item keys in host settings. Poolside excludes raw report IDs, authentication inputs, raw errors and CLI dumps from the view. Poolside has no external upload endpoint.
 
 ## Remove
 

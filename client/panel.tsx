@@ -1,17 +1,39 @@
 import { useEffect, useRef, useState } from "react";
-import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
+import {
+  useRpc,
+  useSettings,
+  type PluginScreenProps,
+} from "@getpaseo/plugin/client";
 import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
-import { readView, saveOrder, orderSchema } from "../shared/report";
+import {
+  readView,
+  saveOrder,
+  orderSchema,
+  cardKey,
+  refreshUsage,
+  targetSchema,
+  type ViewData,
+} from "../shared/report";
+import { pins } from "../shared/display";
 import { dashboard } from "./dashboard";
 import { project } from "./project";
+import { changes } from "./changes";
 
-function Usage() {
+type Props = PluginScreenProps & { openSettings: () => void };
+function Usage({ theme, host, openSettings }: Props) {
   const frame = useRef<HtmlFrameHandle>(null);
   const read = useRpc(readView),
-    save = useRpc(saveOrder);
+    save = useRpc(saveOrder),
+    refresh = useRpc(refreshUsage);
+  const selection = useSettings(pins);
   const [ready, setReady] = useState(false);
-  const revision = useRef(0);
+  const [snapshot, setSnapshot] = useState<ViewData>();
+  const [generation, setGeneration] = useState(0);
   const pending = useRef(Promise.resolve());
+  const revision = useRef(0);
+  const refreshing = useRef(false);
+  const post = (fields: object) =>
+    frame.current?.postMessage({ type: "poolside", ...fields });
   useEffect(() => {
     if (!ready) return;
     let disposed = false;
@@ -20,16 +42,10 @@ function Usage() {
       const request = revision.current;
       try {
         await pending.current;
-        const data = await read({});
-        if (!disposed && request === revision.current)
-          frame.current?.postMessage({
-            type: "poolside",
-            doc: project(data),
-            failed: data.failed,
-          });
+        const data = await read({ detail: true });
+        if (!disposed && request === revision.current) setSnapshot(data);
       } catch {
-        if (!disposed)
-          frame.current?.postMessage({ type: "poolside", failed: true });
+        if (!disposed) post({ failed: true });
       }
       if (!disposed) timer = setTimeout(update, 15000);
     }
@@ -38,23 +54,79 @@ function Usage() {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [read, ready]);
-  function message(input: unknown) {
+  }, [read, ready, generation]);
+  const overrides =
+    selection.status === "ready" ? selection.values.overrides : undefined;
+  useEffect(() => {
+    if (!ready || !snapshot) return;
+    post({
+      doc: project(snapshot, overrides),
+      colors: theme.colors,
+      failed: snapshot.failed,
+      pinsReady: !!overrides,
+      pinError: selection.status === "error",
+    });
+  }, [snapshot, ready, overrides, theme.colors, selection.status]);
+
+  async function message(input: unknown) {
     if (input === "ready") {
       setReady(true);
       return;
     }
-    if (!input || typeof input !== "object" || !("order" in input)) return;
+    if (input === "settings") {
+      openSettings();
+      return;
+    }
+    if (!input || typeof input !== "object") return;
+    if ("refresh" in input) {
+      const target = targetSchema.safeParse(input.refresh);
+      if (!target.success || refreshing.current) return;
+      refreshing.current = true;
+      let ok = false;
+      try {
+        ok = (await refresh({ target: target.data })).ok;
+      } catch {}
+      refreshing.current = false;
+      post({ refreshed: ok });
+      if (ok) {
+        setGeneration((n) => n + 1);
+        changes.forEach((notify) => notify(host.id));
+      }
+      return;
+    }
+    if ("pin" in input) {
+      const key = cardKey.safeParse(input.pin);
+      if (
+        !key.success ||
+        !overrides ||
+        selection.status !== "ready" ||
+        selection.saving
+      ) {
+        post({ pinSaved: false });
+        return;
+      }
+      const keys = new Set(overrides);
+      if (!keys.delete(key.data)) keys.add(key.data);
+      let ok = false;
+      try {
+        ok = await selection.save({ overrides: [...keys] }, selection.revision);
+      } catch {}
+      post({ pinSaved: ok });
+      if (!ok) void selection.reload();
+      return;
+    }
+    if (!("order" in input)) return;
     const keys = orderSchema.safeParse(input.order);
     if (!keys.success) return;
     const request = ++revision.current;
+    setSnapshot((prev) => prev && { ...prev, order: keys.data });
     pending.current = pending.current.then(async () => {
       let saved = false;
       try {
         saved = (await save({ keys: keys.data })).saved;
       } catch {}
-      if (!saved && request === revision.current)
-        frame.current?.postMessage({ type: "poolside", orderError: true });
+      if (saved) changes.forEach((notify) => notify(host.id));
+      if (!saved && request === revision.current) post({ orderError: true });
     });
   }
   return (
@@ -67,6 +139,6 @@ function Usage() {
     />
   );
 }
-export function Panel({ host }: PluginScreenProps) {
-  return <Usage key={host.id} />;
+export function Panel(props: Props) {
+  return <Usage key={props.host.id} {...props} />;
 }

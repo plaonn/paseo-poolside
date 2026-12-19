@@ -5,7 +5,8 @@ const iso = (t: number | null | undefined) =>
 const round = (n: number) => Math.round(n * 1000) / 1000;
 
 // Translate only the already sanitized host snapshot. The frame cannot query the daemon.
-export function project(data: ViewData) {
+export function project(data: ViewData, overrides: string[] = []) {
+  const exceptions = new Set(overrides);
   if (data.checked === null) return null;
   const counts = new Map<string, number>();
   const rank = new Map(data.order?.map((id, i) => [id, i]));
@@ -17,6 +18,8 @@ export function project(data: ViewData) {
       data.cards.filter((c) => (c.source ?? c.title) === source).length > 1;
     const windows = card.meters.map((m) => ({
       id: m.id,
+      pinKey: m.pinKey,
+      pinned: !exceptions.has(m.pinKey ?? ""),
       label: m.label,
       durationSeconds: m.seconds,
       resetsAt: iso(m.reset),
@@ -62,6 +65,8 @@ export function project(data: ViewData) {
       orderId: card.orderId,
       name: card.title + (multiple ? " #" + n : ""),
       plan: card.plan,
+      accountLabel: card.accountLabel,
+      cached: card.cached,
       icon: card.icon,
       status: card.status,
       problem: card.problem,
@@ -69,7 +74,12 @@ export function project(data: ViewData) {
       successfulAt: iso(card.successful),
       windows,
       activity: { rulers },
-      balances: card.balances,
+      balances: card.balances?.map((b) => ({
+        ...b,
+        resetsAt: iso(b.reset),
+        pinKey: b.pinKey,
+        pinned: exceptions.has(b.pinKey ?? ""),
+      })),
       details: card.details,
     };
   });

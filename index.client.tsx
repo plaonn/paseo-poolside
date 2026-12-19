@@ -13,7 +13,9 @@ export default function contribute(client: PluginClientContext) {
   const screen = client.addScreen({
     id: "usage",
     title: "Poolside",
-    Component: Panel,
+    Component: (props) => (
+      <Panel {...props} openSettings={() => client.openSettings("display")} />
+    ),
   });
   const header = client.addSidebarHeaderItem({
     id: "poolside-header",

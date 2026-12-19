@@ -46,10 +46,13 @@ test("empty, pending and missing windows stay distinct", () => {
   assert.deepEqual(collect([e], {}, now).cards[0].meters, []);
   assert.throws(() => collect({}, {}, now));
 });
-test("report identity, account and plan stay out of RPC and disk", () => {
+test("only detail data includes account and plan, disk excludes both", () => {
   const state = {};
   const data = collect([report()], state, now);
-  assert.doesNotMatch(JSON.stringify([state, data]), /private|person|example/);
+  assert.doesNotMatch(JSON.stringify(state), /private|person|example/);
+  assert.doesNotMatch(JSON.stringify(data), /private-id/);
+  assert.equal(data.cards[0].accountLabel, "person@example.invalid");
+  assert.equal(data.cards[0].plan, "plan-private");
   assert.match(Object.keys(state)[0], /^[0-9a-f]{64}$/);
 });
 test("same observation, newer fetch time and replay across restart cannot train twice", () => {

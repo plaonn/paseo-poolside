@@ -8,8 +8,6 @@ const order = new Map([
   ["codex", 1],
   ["antigravity", 2],
 ]);
-const safePlans =
-  /^(free|pro|plus|team|business|enterprise|max|ultra|individual|go|edu|premium|standard)( [0-9]+x)?$/i;
 function icon(raw: unknown) {
   if (typeof raw !== "string") return;
   const svg = raw.trim();
@@ -30,29 +28,41 @@ const windowSchema = z.object({
   runsOutAt: z.string().nullish(),
   resetsAt: z.string().nullish(),
 });
+const report = z.object({
+  status: z.string(),
+  problem: z.object({ kind: z.string() }).nullish(),
+  balances: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        label: z.string(),
+        remaining: z.number().nullish(),
+        used: z.number().nullish(),
+        limit: z.number().nullish(),
+        unit: z.enum(["usd", "credits", "requests", "tokens"]).optional(),
+        resetsAt: z.string().nullish(),
+      }),
+    )
+    .nullish()
+    .catch([]),
+  details: z
+    .array(z.object({ label: z.string(), value: z.string() }))
+    .nullish()
+    .catch([]),
+  planLabel: z.string().nullish(),
+  observedAt: z.string().nullish(),
+  windows: z.array(windowSchema).optional(),
+});
 const entry = z.object({
   id: z.string().min(1),
   sourceId: z.string().min(1),
   icon: z.unknown().optional(),
   sourceLabel: z.string().optional(),
+  account: z.object({ label: z.string().optional() }).nullish(),
   successfulAt: z.string().nullish(),
-  defaultEnabled: z.boolean().optional(),
   refreshDeferred: z.unknown().optional(),
-  report: z.object({
-    status: z.string(),
-    problem: z.object({ kind: z.string() }).nullish(),
-    balances: z
-      .array(z.object({ label: z.string(), remaining: z.number().nullish() }))
-      .nullish()
-      .catch([]),
-    details: z
-      .array(z.object({ label: z.string(), value: z.string() }))
-      .nullish()
-      .catch([]),
-    planLabel: z.string().nullish(),
-    observedAt: z.string().nullish(),
-    windows: z.array(windowSchema).optional(),
-  }),
+  lastSuccessful: z.object({ fetchedAt: z.string(), report }).nullish(),
+  report,
 });
 type Window = z.infer<typeof windowSchema>;
 type Stored = History & { last: number };
@@ -63,9 +73,16 @@ function date(v?: string | null) {
   const ms = Date.parse(v ?? "");
   return Number.isFinite(ms) ? ms : null;
 }
-function name(value: string | undefined, fallback: string) {
-  return value && /^[\p{L}\p{N} .()_+·–-]{1,48}$/u.test(value)
-    ? value
+export function reportKey(sourceId: string, id: string) {
+  return hash("card", sourceId, id);
+}
+function name(value: string | null | undefined, fallback: string) {
+  const s = value?.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ").trim();
+  return s &&
+    !/(?:bearer\s+|sk-[\w-]{12,}|password|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|authorization|secret)/i.test(
+      s,
+    )
+    ? s.slice(0, 256)
     : fallback;
 }
 // Dashboard's verified multi-pool exceptions. Never zip by order or text.
@@ -96,7 +113,12 @@ function pairs(source: string, windows: Window[]) {
     return a && b ? [[a, b]] : [];
   });
 }
-export function collect(raw: unknown, state: Store, now: number): ViewData {
+export function collect(
+  raw: unknown,
+  state: Store,
+  now: number,
+  reportIds?: Map<string, string>,
+): ViewData {
   if (!Array.isArray(raw)) throw new Error("Invalid usage list");
   const cards: ViewData["cards"] = [];
   const entries = raw.map((input) => entry.safeParse(input));
@@ -128,24 +150,39 @@ export function collect(raw: unknown, state: Store, now: number): ViewData {
       });
       continue;
     }
-    const e = parsed.data,
-      r = e.report;
-    if (e.defaultEnabled === false && r.status !== "available") continue;
-
+    const e = parsed.data;
+    const orderId = reportKey(e.sourceId, e.id);
+    reportIds?.set(orderId, e.id);
     const status =
-      r.status === "not_fetched"
+      e.report.status === "not_fetched"
         ? "pending"
-        : r.status === "available" && !e.refreshDeferred
+        : e.report.status === "available" && !e.refreshDeferred
           ? "available"
           : "unavailable";
-    const observed = date(r.observedAt ?? e.successfulAt);
-    const windows = status === "available" ? (r.windows ?? []) : [];
+    const previous =
+      e.lastSuccessful?.report.status === "available"
+        ? e.lastSuccessful
+        : undefined;
+    const r = e.report.status === "available" ? e.report : previous?.report;
+    const successful = date(
+      e.report.status === "available"
+        ? e.successfulAt
+        : (previous?.fetchedAt ?? e.successfulAt),
+    );
+    const observed = !r
+      ? null
+      : r.observedAt != null
+        ? date(r.observedAt)
+        : successful;
+    const windows = r?.windows ?? [];
+    const accountLabel = name(e.account?.label, "") || undefined;
     const meters: Meter[] = windows.map((w, i) => ({
       id:
         e.sourceId === "antigravity" &&
         verified.get(e.sourceId)?.flat().includes(w.id)
           ? w.id
           : "window-" + i,
+      pinKey: hash("window", e.sourceId, e.id, w.id),
       label: name(w.label, "Window " + (i + 1)),
       remaining: w.remainingPct ?? null,
       runsOut: date(w.runsOutAt),
@@ -159,29 +196,41 @@ export function collect(raw: unknown, state: Store, now: number): ViewData {
     const title = name(e.sourceLabel, "Source");
     cards.push({
       title,
-      orderId: hash("card", e.sourceId, e.id),
+      orderId,
+      accountLabel,
+      cached: status !== "available" && !!r,
       status,
       observed,
       meters,
       source: order.has(e.sourceId)
         ? e.sourceId
         : "source-" + hash(e.sourceId).slice(0, 16),
-      successful: date(e.successfulAt),
+      successful,
       icon: icon(e.icon),
-      plan:
-        r.planLabel && safePlans.test(r.planLabel) ? r.planLabel : undefined,
-      problem: r.problem?.kind.match(/^[a-z_]{1,36}$/)?.[0],
-      balances: r.balances?.flatMap((b) =>
-        typeof b.remaining === "number"
-          ? [{ label: name(b.label, "Balance"), remaining: b.remaining }]
-          : [],
-      ),
-      details: r.details
-        ?.filter((d) => /^[0-9., %$+–-]{1,32}$/.test(d.value))
-        .map((d) => ({ label: name(d.label, ""), value: d.value }))
-        .filter((d) => d.label),
+      plan: name(r?.planLabel, "") || undefined,
+      problem:
+        e.report.problem?.kind.match(/^[a-z_]{1,36}$/)?.[0] ??
+        (e.refreshDeferred ? "deferred" : undefined),
+      balances: r?.balances?.map((b) => ({
+        pinKey: b.id ? hash("balance", e.sourceId, e.id, b.id) : undefined,
+        label: name(b.label, "Balance"),
+        remaining: b.remaining ?? null,
+        used: b.used,
+        limit: b.limit,
+        unit: b.unit,
+        reset: date(b.resetsAt),
+      })),
+      details: r?.details
+        ?.map((d) => ({ label: name(d.label, ""), value: name(d.value, "") }))
+        .filter((d) => d.label && d.value && d.value !== accountLabel),
     });
-    if (observed === null || !fresh(observed, now)) continue;
+    if (
+      status !== "available" ||
+      !r ||
+      observed === null ||
+      !fresh(observed, now)
+    )
+      continue;
     for (const [a, b] of pairs(e.sourceId, windows)) {
       const short = meters[windows.indexOf(a)],
         long = meters[windows.indexOf(b)];

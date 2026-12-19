@@ -1,4 +1,4 @@
-import { percent, type Line } from "./summary";
+import { readingText, type Line } from "./summary";
 
 export const iconSize = 14;
 export const poolGap = 12;
@@ -33,7 +33,7 @@ export function measureLabels(rows: Line[], inline: boolean) {
   for (const row of rows) {
     labels.add(poolName(row));
     for (const v of row.values) {
-      labels.add(percent(v.left));
+      labels.add(readingText(v));
       labels.add(inline ? " " + v.label : v.label);
     }
   }
@@ -54,7 +54,7 @@ export function inlineLayout(rows: Line[], widths: Widths, available: number) {
   for (const row of rows) {
     values += identityWidth(row, widths) + iconGap;
     row.values.forEach((v, i) => {
-      values += (i ? valueGap : 0) + width(percent(v.left));
+      values += (i ? valueGap : 0) + width(readingText(v));
       const labelWidth = width(" " + v.label);
       labels += labelWidth;
       if (period(v.label, row.values.length, "compact")) compact += labelWidth;
@@ -79,12 +79,17 @@ export function rowLayout(rows: Line[], widths: Widths, available: number) {
   const width = (label: string) => Math.ceil(widths.get(label) ?? 0);
   const number = Math.max(
     width("100%"),
-    ...rows.flatMap((row) => row.values.map((v) => width(percent(v.left)))),
+    ...rows.flatMap((row) =>
+      row.values.map((v) => (v.amount ? 0 : width(readingText(v)))),
+    ),
   );
   const unit = Math.max(width("5h"), width("1w"));
   const count = rows.some((r) => r.values.length === 2) ? 2 : 1;
   const text = number + 4 + unit;
-  const minimum = count * text + (count - 1) * valueGap;
+  const minimum = Math.max(
+    count * text + (count - 1) * valueGap,
+    ...rows.flatMap((r) => r.values.map((v) => width(v.amount ?? ""))),
+  );
   // Reserve one shared label column, even for icon-only rows. Keep text
   // readable on narrow screens by moving the readings below the identity.
   const identity = Math.max(

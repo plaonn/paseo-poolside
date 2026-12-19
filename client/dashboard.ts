@@ -25,64 +25,49 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
     max-width: 680px;
     margin-inline: auto;
   }
-  header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 16px;
+  header, .card-head, .card-title, .actions, .foot {
+    display: flex; align-items: center; gap: 8px;
   }
-  h1 { font-size: 22px; font-weight: 700; margin: 0 0 4px; letter-spacing: -0.02em; }
-  #meta { color: var(--dim); font-size: 12.5px; }
+  header { justify-content: space-between; margin-bottom: 14px; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0; }
+  #meta { font-size: 12.5px; color: var(--dim); }
   #meta.stale { color: var(--warning); }
   .card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 16px 18px;
-    margin-bottom: 12px;
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 9px; padding: 14px 16px; margin-bottom: 12px;
+    overflow-wrap: anywhere;
   }
-  /* Keep the original title row height after dropping the thread badge. */
-  .meter-view .card-head { min-height: calc(11.5px * 1.45 + 6px); }
-  .card-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 14px;
-  }
-  .card-title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  .icon { width: 16px; height: 16px; flex: 0 0 16px; display: block; opacity: 0.85; }
-  .name { font-size: 15px; font-weight: 600; }
+  .card-head { margin-bottom: 12px; gap: 0; }
+  .card-title { min-width: 0; flex: 1; flex-wrap: wrap; }
+  .icon { width: 15px; height: 15px; opacity: .85; }
+  .name { font-size: 15px; font-weight: 500; }
   .plan {
-    background: var(--pill);
-    color: #b4b9c4;
-    font-size: 11.5px;
-    font-weight: 500;
-    padding: 2px 8px;
-    border-radius: 999px;
-    white-space: nowrap;
+    background: var(--pill); color: var(--dim); border-radius: 999px;
+    font-size: 12.5px; padding: 1px 7px;
   }
-  .card-updated {
-    color: var(--dim);
-    font-size: 12px;
-    white-space: nowrap;
-    flex: 0 0 auto;
-  }
+  .foot { color: var(--dim); font-size: 12px; flex-wrap: wrap; margin-top: 12px; }
   .card-updated { margin-left: auto; }
-  .grip {
-    touch-action: none; user-select: none; cursor: grab;
-    width: 34px; height: 32px; margin: -5px -7px -5px 0;
-    background: transparent; border: 0; padding: 0; color: var(--dim);
-    font-size: 20px; flex: none;
+  button {
+    display: grid; place-items: center; flex: none; cursor: pointer;
+    width: 34px; height: 34px; border-radius: 6px; padding: 0;
+    border: 0; color: var(--dim); background: transparent;
   }
-  .grip:disabled { visibility: hidden; }
-  .grip:hover, .grip:focus-visible { color: var(--fg); }
+  button:enabled:hover, button:focus-visible { color: var(--fg); background: var(--pill); }
+  button:disabled { cursor: default; }
+  .card-head .refresh { margin: -4px -6px -4px 4px; }
+  .grip {
+    touch-action: none; user-select: none; cursor: grab; opacity: .7;
+    margin: -4px 0 -4px -16px; width: 24px;
+  }
+  .grip:disabled { display: none; }
+  .pinnable { position: relative; }
+  .pinnable .row-top, .kv.pinnable { padding-right: 24px; }
+  .pin { position: absolute; top: -6px; right: -7px; width: 30px; height: 31px; }
+  .pin[aria-pressed=true] { color: var(--fg); }
+  .pin[aria-pressed=true] path { fill: currentColor; }
+  .refresh[aria-busy=true] svg { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .refresh[aria-busy=true] svg { animation: none; } }
   .dragging { opacity: .55; }
   .dragging .grip { cursor: grabbing; }
   .insert-before { box-shadow: 0 -2px var(--fg); }
@@ -110,7 +95,7 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   .with-usable .row-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .with-usable .row-pct { flex: none; }
   .usable { color: var(--dim); font-size: 12px; }
-  .sub { color: var(--dim); font-size: 12px; margin-top: 6px; }
+  .sub { word-break: keep-all; text-wrap: pretty; color: var(--dim); font-size: 12px; margin-top: 6px; }
   .kv {
     display: flex;
     justify-content: space-between;
@@ -119,8 +104,9 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
     margin-top: 12px;
     font-size: 13px;
   }
+  .kv span:nth-child(2) { text-align: right; }
   .kv span:first-child { color: var(--dim); }
-  .kv span:last-child { color: var(--fg); font-weight: 500; }
+  .kv span:nth-child(2) { color: var(--fg); font-weight: 500; }
   .note { color: var(--dim); font-size: 13px; margin-top: 6px; }
   .note.stale-note { color: var(--warning); }
   .stale-card .plan { opacity: 0.72; }
@@ -200,17 +186,17 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
     .stale-body { border-top-color: CanvasText; }
   }
   @media (max-width: 420px) {
-    header { flex-wrap: wrap; }
-    .card { padding: 14px 14px; }
-    .card-head { flex-wrap: wrap; }
-    .card-title { flex-wrap: wrap; }
+    body { padding: 12px; }
+    .card { padding: 12px; }
+    .grip { margin-left: -12px; width: 22px; }
   }
 </style>
 <header>
   <div>
-    <h1 id="title">Paseo Usage</h1>
+    <h1 id="title">Usage</h1>
     <div id="meta">Loading…</div>
   </div>
+  <div class="actions"></div>
 </header>
 <div id="app"></div>
 <script>
@@ -242,7 +228,7 @@ document.addEventListener("keydown", ev => {
 
 const T = IS_KO ? {
   lang: "ko",
-  title: "Paseo 사용량",
+  title: "사용량",
   loading: "불러오는 중…",
   loadErr: "데이터를 불러오지 못함",
   elapsed: e => "5시간 중 " + e + "% 경과",
@@ -263,7 +249,6 @@ const T = IS_KO ? {
     unpaired: "주간 눈금 없음 · 짝지을 5시간 창 없음",
   }[s] || "주간 눈금 없음 · 아직 측정되지 않음"),
   detailToggleLabel: (name, prelim) => name + " 활동 상세" + (prelim ? " (초기 추정)" : ""),
-  activityMissing: "활동 데이터 없음",
   updated: x => "마지막 갱신 " + x,
   stale: " · 수집기 업데이트가 멈춘 것 같아요",
   justNow: "방금",
@@ -295,7 +280,7 @@ const T = IS_KO ? {
   },
 } : {
   lang: "en",
-  title: "Paseo Usage",
+  title: "Usage",
   loading: "Loading…",
   loadErr: "Failed to load usage data",
   elapsed: e => e + "% of 5h elapsed",
@@ -316,7 +301,6 @@ const T = IS_KO ? {
     unpaired: "Weekly ruler: no paired 5h window",
   }[s] || "Weekly ruler: not yet measured"),
   detailToggleLabel: (name, prelim) => name + " activity details" + (prelim ? " (preliminary estimate)" : ""),
-  activityMissing: "Activity data unavailable",
   updated: x => "Updated " + x,
   stale: " · Collector updates may have stopped",
   justNow: "just now",
@@ -738,7 +722,6 @@ const ago = (ms, tr = T) => {
 
 function accountUpdatedAt(a) {
   if (!a) return null;
-  if (a.status === "available") return a.successfulAt || a.fetchedAt || null;
   return a.successfulAt || a.observedAt || null;
 }
 
@@ -859,11 +842,74 @@ function resolveTone(w, forecastAt, nowMs, pace) {
 
 function iconSrc(svg) {
   if (!svg || !svg.startsWith("<svg")) return null;
-  const colored = svg.replace(/currentColor/g, "#d4d7de");
+  const colored = svg.replace(/currentColor/g, getComputedStyle(document.body).color);
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(colored);
 }
 
-let dragging = false;
+let dragging = false, refreshing = null, pinPending = false, pinsReady = false;
+function action(kind,label) {
+  const button = el("button",kind);
+  button.type = "button";
+  button.title = label;
+  button.setAttribute("aria-label",label);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
+  const size = kind === "pin" ? 14 : 18;
+  svg.setAttribute("viewBox","0 0 24 24");
+  svg.setAttribute("width",size);
+  svg.setAttribute("height",size);
+  svg.setAttribute("aria-hidden","true");
+  const path = document.createElementNS(svg.namespaceURI,"path");
+  const paths = {
+    grip:"M9 6h.01 M15 6h.01 M9 12h.01 M15 12h.01 M9 18h.01 M15 18h.01",
+    refresh:"M21 4v6h-6 M21 10a9 9 0 1 0 0 5",
+    pin:"M7 3h10v3l-2 1v5l4 3v2H5v-2l4-3V7L7 6Z M12 17v5",
+    settings:"M10 2h4l1 3 2 1 3-.5 2 3.5-2.2 2v2l2.2 2-2 3.5-3-.5-2 1-1 3h-4l-1-3-2-1-3 .5L2 15l2.2-2v-2L2 9l2-3.5L7 6l2-1Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"
+  };
+  path.setAttribute("d", paths[kind]);
+  path.setAttribute("stroke","currentColor");
+  path.setAttribute("stroke-width",kind === "grip" ? 3.3 : 1.9);
+  path.setAttribute("stroke-linecap","round");
+  path.setAttribute("stroke-linejoin","round");
+  path.setAttribute("fill","none");
+  svg.append(path);
+  button.append(svg);
+  return button;
+}
+function syncButtons() {
+  document.querySelectorAll(".refresh").forEach(b=>{
+    b.disabled = !!refreshing;
+    b.setAttribute("aria-busy",String(refreshing === b.dataset.target));
+  });
+  document.querySelectorAll(".pin").forEach(b=>b.disabled = pinPending || !pinsReady);
+}
+function refreshButton(target,label) {
+  const b = action("refresh",label + (IS_KO ? " 갱신" : " refresh"));
+  b.dataset.target = target;
+  b.onclick = () => {
+    if (refreshing) return;
+    refreshing = target;
+    syncButtons();
+    window.parent.postMessage({refresh:target},"*");
+  };
+  return b;
+}
+function addPin(row,item) {
+  if (!item.pinKey) return;
+  row.classList.add("pinnable");
+  const b = action("pin",item.label + (IS_KO ? " 사이드바 고정" : " in sidebar"));
+  b.setAttribute("aria-pressed",String(item.pinned));
+  b.onclick = () => {
+    if (pinPending || !pinsReady) return;
+    pinPending = true;
+    syncButtons();
+    window.parent.postMessage({pin:item.pinKey},"*");
+  };
+  row.append(b);
+}
+const settings = action("settings",IS_KO ? "Poolside 설정" : "Poolside settings");
+settings.onclick = () => window.parent.postMessage("settings","*");
+document.querySelector(".actions").append(refreshButton("all",IS_KO ? "전체" : "All"),settings);
+
 function relocate(from, to) {
   const list = lastDoc.accounts;
   if (from === to || to < 0 || to >= list.length) return;
@@ -871,13 +917,12 @@ function relocate(from, to) {
   list.splice(to, 0, list.splice(from, 1)[0]);
   window.parent.postMessage({ order: list.map(a => a.orderId) }, "*");
   render(lastDoc);
+  syncButtons();
 }
 
 function handle(index, name, enabled) {
-  const grip = el("button", "grip", "⠿");
-  grip.type = "button";
+  const grip = action("grip", (IS_KO ? "순서 변경 " : "Reorder ") + name);
   grip.disabled = !enabled;
-  grip.setAttribute("aria-label", (IS_KO ? "순서 변경 " : "Reorder ") + name);
   grip.onkeydown = ev => {
     if (dragging || !["ArrowUp", "ArrowDown"].includes(ev.key)) return;
     ev.preventDefault();
@@ -937,20 +982,18 @@ function render(doc) {
   const pushTs = Date.parse(doc.generatedAt);
   const pushAge = Number.isFinite(pushTs) ? now - pushTs : NaN;
   const meta = document.getElementById("meta");
-  meta.textContent = Number.isFinite(pushAge) ? T.updated(ago(pushAge)) : T.loadErr;
   meta.className = pushAge > STALE_MIN * 60000 ? "stale" : "";
-  if (pushAge > STALE_MIN * 60000) meta.textContent += T.stale;
-
+  meta.textContent = meta.className ? T.stale.replace(/^ · /,"") : "";
   const app = document.getElementById("app");
   app.replaceChildren();
   const list = doc.accounts || [];
+  if (!list.length) app.append(el("div","note",IS_KO ? "표시할 사용량 없음" : "No usage available"));
   const movable = list.length > 1 && list.every(a => a.orderId);
   app.classList.add("meter-view");
   const actSt = activityState(doc, now);
-  if (!actSt.present) meta.textContent += " · " + T.activityMissing;
 
   list.forEach((a, idx) => {
-    const staleCard = a.status !== "available" || Boolean(a.cached);
+    const staleCard = a.status !== "available" || !isFresh(a.observedAt, now, OBS_FRESH_MS);
     const windows = displayWindows(a);
     const balances = a.balances || [];
     const details = a.details || [];
@@ -967,26 +1010,19 @@ function render(doc) {
     }
     title.append(el("span", "name", a.name));
     if (a.plan) title.append(el("span", "plan", a.plan));
-    const controls = handle(idx, a.name, movable);
-    const updatedAt = accountUpdatedAt(a);
-    const updatedMs = Date.parse(updatedAt || "");
-    if (Number.isFinite(updatedMs)) {
-      const updated = el("span", "card-updated", ago(now - updatedMs));
-      const abs = fmtUpdatedTooltip(updatedAt, now, T);
-      if (abs) updated.title = T.updated(abs);
-      head.append(title, updated, controls);
-    } else {
-      head.append(title, controls);
-    }
+    head.append(handle(idx, a.name, movable), title);
+    if (a.orderId) head.append(refreshButton(a.orderId, a.name));
     card.append(head);
-
-    if (a.status !== "available") {
-      card.append(el("div", hasBody ? "note stale-note" : "note", T.unavail(a.problem)));
+    if (staleCard) {
+      const message = a.status === "pending" ? (IS_KO ? "아직 갱신하지 않음" : "Not fetched yet")
+        : a.status === "available" ? (IS_KO ? "오래된 사용량" : "Outdated usage")
+        : T.unavail(a.problem) + (a.cached ? (IS_KO ? " · 마지막 성공 기록" : " · Last successful reading") : "");
+      card.append(el("div", hasBody ? "note stale-note" : "note", message));
     }
 
     const body = staleCard && hasBody ? el("div", "stale-body") : card;
-    const allowActivity = a.status === "available" || Boolean(a.cached);
-    const forecastAt = a.observedAt || a.successfulAt || a.fetchedAt || null;
+    const allowActivity = !staleCard;
+    const forecastAt = staleCard ? null : a.observedAt || a.successfulAt || null;
     const rowDetails = new Map();
     if (allowActivity) {
       for (const pool of accountPools(a, windows)) {
@@ -1073,14 +1109,22 @@ function render(doc) {
         };
         row.append(content, popup);
       }
+      addPin(row,w);
       body.append(row);
     }
 
     for (const b of balances) {
       const kv = el("div", "kv");
       kv.append(el("span", "", b.label));
-      kv.append(el("span", "", T.balLeft(b.remaining)));
+      const amount = n => b.unit === "usd" ? "$" + n : n + (b.unit && b.unit !== b.label.toLowerCase() ? " " + b.unit : "");
+      const info = [];
+      if (num(b.remaining)) info.push(T.balLeft(amount(b.remaining)));
+      if (num(b.used)) info.push(amount(b.used) + (IS_KO ? " 사용" : " used"));
+      if (num(b.limit)) info.push((IS_KO ? "한도 " : "Limit ") + amount(b.limit));
+      kv.append(el("span", "", info.join(" · ") || "—"));
+      if (num(b.remaining)) addPin(kv,b);
       body.append(kv);
+      if (b.resetsAt) body.append(el("div","sub",fmtReset(b.resetsAt,false,null,now,staleCard)));
     }
 
     for (const d of details) {
@@ -1091,6 +1135,17 @@ function render(doc) {
     }
 
     if (body !== card) card.append(body);
+    const foot = el("div","foot");
+    if (a.accountLabel) foot.append(el("span","account",a.accountLabel));
+    const updatedAt = accountUpdatedAt(a);
+    const updatedMs = Date.parse(updatedAt || "");
+    if (Number.isFinite(updatedMs)) {
+      const relative = ago(now - updatedMs);
+      const updated = el("span", "card-updated", IS_KO ? relative + (relative === T.justNow ? " 업데이트됨" : "에 업데이트됨") : "Updated " + relative);
+      updated.title = T.updated(fmtUpdatedTooltip(updatedAt,now,T));
+      foot.append(updated);
+    }
+    if (foot.childElementCount) card.append(foot);
     app.append(card);
   });
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(snapMeters);
@@ -1098,13 +1153,21 @@ function render(doc) {
 
 window.addEventListener("message", ({data}) => {
   if (data?.type !== "poolside") return;
-  if (data.orderError) {
-    document.getElementById("meta").textContent = IS_KO ? "순서를 저장하지 못함" : "Could not save order";
-    return;
+  if (data.colors) {
+    const c = data.colors;
+    const colors = {bg:c.surface0,card:c.surface1,border:c.border,pill:c.surface2,track:"color-mix(in srgb, " + c.foreground + " 16%, " + c.surface1 + ")",fg:c.foreground,dim:c.foregroundMuted};
+    for (const [k,v] of Object.entries(colors)) document.documentElement.style.setProperty("--"+k,v);
   }
-  if (dragging) return;
-  if (data.doc) render(data.doc);
-  if (data.failed) document.getElementById("meta").textContent = T.loadErr;
+  if ("pinsReady" in data) pinsReady = data.pinsReady;
+  if ("pinSaved" in data) pinPending = false;
+  if ("refreshed" in data) refreshing = null;
+  if (!dragging && data.doc) render(data.doc);
+  syncButtons();
+  const meta = document.getElementById("meta");
+  if (data.failed) meta.textContent = T.loadErr;
+  if (data.orderError) meta.textContent = IS_KO ? "순서를 저장하지 못함" : "Could not save order";
+  if (data.pinError || data.pinSaved === false) meta.textContent = IS_KO ? "핀 설정 오류" : "Pin settings unavailable";
+  if (data.refreshed === false) meta.textContent = IS_KO ? "사용량을 갱신하지 못함" : "Could not refresh usage";
 });
 window.parent.postMessage("ready", "*");
 

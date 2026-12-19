@@ -5,7 +5,8 @@ import {
   useSettings,
   type PluginSidebarItemProps,
 } from "@getpaseo/plugin/client";
-import { display } from "../shared/display";
+import { changes } from "./changes";
+import { display, pins } from "../shared/display";
 import { readView, type ViewData } from "../shared/report";
 import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
@@ -22,7 +23,7 @@ import {
   meterGap,
   type Widths,
 } from "./layout";
-import { summary, percent, type Line } from "./summary";
+import { summary, readingText, type Line } from "./summary";
 
 export function SummaryBar({
   theme,
@@ -30,6 +31,17 @@ export function SummaryBar({
   openScreen,
   currentScreen,
 }: PluginSidebarItemProps) {
+  const selection = useSettings(pins);
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => {
+    const reload = (id: string) => {
+      if (id === host.id) setGeneration((n) => n + 1);
+    };
+    changes.add(reload);
+    return () => {
+      changes.delete(reload);
+    };
+  }, [host.id]);
   const settings = useSettings(display);
   const read = useRpc(readView);
   const [snapshot, setSnapshot] = useState<
@@ -54,9 +66,11 @@ export function SummaryBar({
       active = false;
       clearTimeout(timer);
     };
-  }, [host.id, read]);
+  }, [host.id, read, generation]);
   const rows =
-    snapshot?.host === host.id ? summary(snapshot.data, Date.now()) : [];
+    snapshot?.host === host.id && selection.status === "ready"
+      ? summary(snapshot.data, Date.now(), selection.values.overrides)
+      : [];
   const empty = !rows.length;
   if (empty)
     rows.push({ name: "Poolside", values: [{ label: "", left: null }] });
@@ -71,7 +85,7 @@ export function SummaryBar({
         r.name +
         " " +
         r.values
-          .map((v) => [v.label, percent(v.left)].filter(Boolean).join(" "))
+          .map((v) => [v.label, readingText(v)].filter(Boolean).join(" "))
           .join(", "),
     )
     .join("; ");
@@ -280,7 +294,7 @@ function Inline({
                       <Meter left={v.left} color={c.foreground} width={track} />
                     )}
                     <Text style={text}>
-                      {percent(v.left)}
+                      {readingText(v)}
                       {!!label && (
                         <Text style={{ color: c.foregroundMuted }}>
                           {" " + label}
@@ -356,14 +370,15 @@ function Rows({
                     )}
                   <Text
                     style={{
-                      minWidth: number,
+                      minWidth: v.amount ? 0 : number,
+                      maxWidth: "100%",
                       fontSize: size,
                       color: c.foreground,
                       fontVariant: ["tabular-nums"],
                       textAlign: "right",
                     }}
                   >
-                    {percent(v.left)}
+                    {readingText(v)}
                   </Text>
                   {!!v.label && (
                     <Text

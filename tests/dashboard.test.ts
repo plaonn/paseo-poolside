@@ -53,10 +53,10 @@ test("dashboard defaults and duplicate numbering use the original order", () => 
   );
   assert.doesNotMatch(
     JSON.stringify(snap),
-    /hidden|opaque-account|running|quality|count"/,
+    /hidden-|opaque-account|running|quality|count"/,
   );
 });
-test("omit unsafe markup, identity-bearing details and unknown plans", () => {
+test("keep reported names and text but remove unsafe icons, secrets and duplicate emails", () => {
   const raw = entry("test");
   const snap = project(
     collect(
@@ -67,8 +67,12 @@ test("omit unsafe markup, identity-bearing details and unknown plans", () => {
           report: {
             ...raw.report,
             planLabel: "private-tier",
+            windows: [{ ...raw.report.windows[0], label: "A/B: 5h" }],
             details: [
               { label: "Email", value: "hidden@example.invalid" },
+              { label: "Extra usage", value: "Disabled" },
+              { label: "API key", value: "private-value" },
+              { label: "Account", value: "Bearer private" },
               { label: "Discount", value: "3%" },
             ],
           },
@@ -78,9 +82,12 @@ test("omit unsafe markup, identity-bearing details and unknown plans", () => {
       now,
     ),
   )!;
-  assert.equal(snap.accounts[0].plan, undefined);
+  assert.equal(snap.accounts[0].plan, "private-tier");
+  assert.equal(snap.accounts[0].accountLabel, "hidden@example.invalid");
+  assert.equal(snap.accounts[0].windows[0].label, "A/B: 5h");
   assert.equal(snap.accounts[0].icon, undefined);
   assert.deepEqual(snap.accounts[0].details, [
+    { label: "Extra usage", value: "Disabled" },
     { label: "Discount", value: "3%" },
   ]);
 });

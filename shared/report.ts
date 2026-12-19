@@ -12,8 +12,16 @@ export const scale = z.object({
   shortReset: z.number().nullable(),
 });
 export type Scale = z.infer<typeof scale>;
+export const cardKey = z.string().regex(/^[a-f0-9]{64}$/);
+export const targetSchema = z.union([z.literal("all"), cardKey]);
+export const refreshUsage = defineRpc({
+  name: "poolside.refresh",
+  input: z.object({ target: targetSchema }),
+  output: z.object({ ok: z.boolean() }),
+});
 const meter = z.object({
   id: z.string(),
+  pinKey: cardKey.optional(),
   paired: z.string().optional(),
   remaining: z.number().nullable(),
   runsOut: z.number().nullable(),
@@ -26,7 +34,7 @@ const meter = z.object({
   count: z.number(),
 });
 export type Meter = z.infer<typeof meter>;
-const cardKey = z.string().regex(/^[a-f0-9]{64}$/);
+
 export const orderSchema = z
   .array(cardKey)
   .max(1024)
@@ -43,6 +51,8 @@ const view = z.object({
   storageError: z.boolean(),
   cards: z.array(
     z.object({
+      accountLabel: z.string().optional(),
+      cached: z.boolean().optional(),
       title: z.string(),
       orderId: cardKey.optional(),
       source: z.string().optional(),
@@ -51,7 +61,17 @@ const view = z.object({
       successful: z.number().nullable().optional(),
       problem: z.string().optional(),
       balances: z
-        .array(z.object({ label: z.string(), remaining: z.number() }))
+        .array(
+          z.object({
+            pinKey: cardKey.optional(),
+            label: z.string(),
+            remaining: z.number().nullable(),
+            used: z.number().nullish(),
+            limit: z.number().nullish(),
+            unit: z.enum(["usd", "credits", "requests", "tokens"]).optional(),
+            reset: z.number().nullish(),
+          }),
+        )
         .optional(),
       details: z
         .array(z.object({ label: z.string(), value: z.string() }))
@@ -65,7 +85,7 @@ const view = z.object({
 export type ViewData = z.infer<typeof view>;
 export const readView = defineRpc({
   name: "poolside.view",
-  input: z.object({}),
+  input: z.object({ detail: z.boolean().optional() }),
   output: view,
 });
 export const FIVE = 18000,
