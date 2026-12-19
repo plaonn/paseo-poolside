@@ -47,9 +47,16 @@ test("sidebar prioritizes remaining, including true zero, and drops expired numb
     { label: "1w", left: 77 },
   ]);
   assert.equal(values(now + 1000)[0].left, null);
-  assert(values(now + FRESH + 1).every((v) => v.left === null));
+  assert.deepEqual(
+    values(now + FRESH + 1).map((v) => v.left),
+    [null, 77],
+  );
   data.failed = true;
-  assert(values(now).every((v) => v.left === null));
+  assert.deepEqual(
+    values(now).map((v) => v.left),
+    [0, 77],
+  );
+  assert.equal(summary(data, now)[0].retained, true);
   assert.deepEqual([null, 0, 0.01, 1.25, 99.99, 100].map(percent), [
     "—",
     "0%",

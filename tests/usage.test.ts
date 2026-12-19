@@ -203,3 +203,20 @@ test("a duplicate report cannot partially advance the history", () => {
   assert.throws(() => collect([report(), report()], state, now));
   assert.deepEqual(state, {});
 });
+
+test("reading outlives the measured ruler, which also stops at the short reset", () => {
+  const state: Store = {};
+  run(state, report(now, 0, 20));
+  const view = collect([report(now + 1, 80, 36)], state, now + 1);
+  const card = (at: number) => project(view, [], at)!.accounts[0];
+  assert.equal(card(now + 1 + FRESH).activity.rulers[0].status, "ok");
+  const older = card(now + 2 + FRESH);
+  assert.equal(older.canEstimate, false);
+  assert.equal(older.windows[1].usedPct, 36);
+  assert.notEqual(older.activity.rulers[0].status, "ok");
+  view.cards[0].meters[0].reset = now + 10;
+  const split = card(now + 10);
+  assert.equal(split.windows[0].expired, true);
+  assert.equal(split.windows[1].usedPct, 36);
+  assert.notEqual(split.activity.rulers[0].status, "ok");
+});

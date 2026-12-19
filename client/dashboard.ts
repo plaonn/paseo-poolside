@@ -31,7 +31,6 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   header { justify-content: space-between; margin-bottom: 14px; }
   h1 { font-size: 16px; font-weight: 600; margin: 0; }
   #meta { font-size: 12.5px; color: var(--dim); }
-  #meta.stale { color: var(--warning); }
   .card {
     background: var(--card); border: 1px solid var(--border);
     border-radius: 9px; padding: 14px 16px; margin-bottom: 12px;
@@ -119,7 +118,7 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
   .stale-body .row:first-child,
   .stale-body .kv:first-child { margin-top: 0; }
   .stale-body .bar i { background: var(--dim); }
-  .stale-body .row.reset-passed { opacity: 0.78; }
+  .row.reset-passed { opacity: 0.78; }
   .meter { position: relative; display: block; transform-origin: top left; }
   .meter.has-ruler { padding-bottom: 6px; }
   .meter .bar { position: relative; z-index: 1; }
@@ -200,12 +199,9 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
 </header>
 <div id="app"></div>
 <script>
-const STALE_MIN = 20;
-const OBS_FRESH_MS = 1200000;      // activity overlays need a recent observation (aligned with 20m stale threshold)
 const FIVE_HOUR_S = 18000;
 const WEEK_S = 604800;
 const MIN_CUT_PCT = 2;             // denser ruler cuts would be unreadable
-const FUTURE_SKEW_MS = 60000;
 const AGY_WINDOW_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
 const AGY_POOLS = [["gemini", "gemini-5h", "gemini-weekly"], ["3p", "3p-5h", "3p-weekly"]];
 const IS_KO = (navigator.language || "").toLowerCase().startsWith("ko");
@@ -250,7 +246,6 @@ const T = IS_KO ? {
   }[s] || "주간 눈금 없음 · 아직 측정되지 않음"),
   detailToggleLabel: (name, prelim) => name + " 활동 상세" + (prelim ? " (초기 추정)" : ""),
   updated: x => "마지막 갱신 " + x,
-  stale: " · 수집기 업데이트가 멈춘 것 같아요",
   justNow: "방금",
   minsAgo: m => m + "분 전",
   hrsAgo: h => h + "시간 전",
@@ -259,7 +254,6 @@ const T = IS_KO ? {
   usable: (p, early) => (early ? "주간 리셋 전까지 " : "") + "실사용 ≈" + p + "%",
   balLeft: v => v + " 남음",
   unavail: p => "사용량을 가져오지 못함" + (p ? " (" + p + ")" : ""),
-  resetSoon: "곧 재설정",
   resetPassed: s => "재설정 시각 지남 · " + s,
   resetPassedNoTime: "재설정 시각 지남",
   limitReached: "한도에 도달함",
@@ -302,7 +296,6 @@ const T = IS_KO ? {
   }[s] || "Weekly ruler: not yet measured"),
   detailToggleLabel: (name, prelim) => name + " activity details" + (prelim ? " (preliminary estimate)" : ""),
   updated: x => "Updated " + x,
-  stale: " · Collector updates may have stopped",
   justNow: "just now",
   minsAgo: m => m + "m ago",
   hrsAgo: h => h + "h ago",
@@ -311,7 +304,6 @@ const T = IS_KO ? {
   usable: (p, early) => "≈" + p + "% usable" + (early ? " until weekly reset" : ""),
   balLeft: v => v + " left",
   unavail: p => "Usage unavailable" + (p ? " (" + p + ")" : ""),
-  resetSoon: "Resetting soon",
   resetPassed: s => "Reset passed · " + s,
   resetPassedNoTime: "Reset passed",
   limitReached: "Limit reached",
@@ -334,19 +326,6 @@ document.documentElement.lang = T.lang;
 document.title = T.title;
 document.getElementById("title").textContent = T.title;
 document.getElementById("meta").textContent = T.loading;
-function isFresh(iso, nowMs, maxAgeMs) {
-  const ts = Date.parse(iso || "");
-  if (!Number.isFinite(ts)) return false;
-  const age = nowMs - ts;
-  return age >= -FUTURE_SKEW_MS && age <= maxAgeMs;
-}
-
-function activityState(doc, nowMs) {
-  const act = doc && doc.activity;
-  if (!act || typeof act !== "object") return { present: false, ok: false, nowMs };
-  return { present: true, recentSnapshot: isFresh(doc.generatedAt, nowMs, OBS_FRESH_MS), nowMs };
-}
-
 const num = v => typeof v === "number" && Number.isFinite(v);
 const r1 = v => String(Math.round(v * 10) / 10);
 const clamp = v => Math.max(0, Math.min(100, v));
@@ -413,12 +392,6 @@ function snapMeters() {
       }
     });
   });
-}
-
-// Current observation of a live card; overlays never extrapolate past a reset.
-function liveCard(a, st) {
-  return st.present && a.status === "available" && !a.cached &&
-    isFresh(a.observedAt || a.successfulAt, st.nowMs, OBS_FRESH_MS);
 }
 
 // Fraction of a verified, started 5h window that has elapsed (time only, not usage).
@@ -490,12 +463,8 @@ function validRuler(a, w, nowMs, allowWeak = false) {
   return r;
 }
 
-// A recently collected historical ratio survives provider inactivity.
-// Only a fresh provider observation may describe the active 5h slot.
 function weeklyEstimate(a, w, st, allowWeak = false) {
-  if (!st.present || (a.status !== "available" && !a.cached)) return null;
-  if (!liveCard(a, st) && !(st.recentSnapshot &&
-      isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity))) return null;
+  if (!a.canEstimate) return null;
   return validRuler(a, w, st.nowMs, allowWeak);
 }
 
@@ -525,7 +494,7 @@ function fmtRowSlots(a, w, rem, st, tr) {
   const r = weeklyEstimate(a, w, st);
   if (!r || !(r.slotPct > 0)) return null;
   const total = 100 / r.slotPct;
-  const slot = liveCard(a, st) && currentSlot(a, r, 100 - rem, st.nowMs);
+  const slot = a.canEstimate && currentSlot(a, r, 100 - rem, st.nowMs);
   const afterActive = Boolean(slot && slot.tight);
   const remAfter = afterActive
     ? Math.max(0, Math.min(rem, (100 - slot.opened) - r.slotPct))
@@ -575,12 +544,9 @@ function accountPools(a, windows) {
 
 // Activity-only bar overlays (marks only; details live inside the per-pool disclosure).
 function activityMeter(bar, a, w, remaining, st, tone = "", limit = null) {
-  const usageFresh = liveCard(a, st);
-  // A clock marker needs a verified, unexpired window, not a fresh usage reading.
-  const dated = isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity);
-  const e = st.present && (a.status === "available" || a.cached) && dated ? fiveHourElapsed(w, st.nowMs) : null;
+  const e = fiveHourElapsed(w, st.nowMs);
   const r = num(remaining) ? weeklyEstimate(a, w, st) : null;
-  if (!usageFresh && e == null && !r && !limit) return bar;
+  if (e == null && !r && !limit) return bar;
   const meter = el("div", "meter");
   meter.append(bar);
   const used = num(remaining) ? 100 - remaining : null;
@@ -593,7 +559,7 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null) {
     const prelim = isPreliminary(r);
     // The weekly scale is independent of the short clock. Only a verified
     // opening moves the outline or adds a consumed portion.
-    const slot = usageFresh && currentSlot(a, r, used, st.nowMs);
+    const slot = a.canEstimate && currentSlot(a, r, used, st.nowMs);
     const anchor = slot && slot.tight ? 100 - slot.opened : remaining;
     const drawSlot = anchor > 0;
     let hasRulerMarks = false;
@@ -662,7 +628,7 @@ function weeklyLimit(a, five, week, rem, r, st, tr) {
 
 // Build per-row disclosure content so each bar shows only its own hidden details.
 function poolDetails(a, pool, st, tr) {
-  const fresh = liveCard(a, st);
+  const fresh = a.canEstimate;
   const estimate = pool.week && weeklyEstimate(a, pool.week, st, true);
   if (!fresh && !estimate) return { five: null, week: null };
   const fiveLines = [];
@@ -748,7 +714,7 @@ function fmtPace(pace, nowMs, tr) {
   return null;
 }
 
-function fmtReset(iso, reached, pace, nowMs = Date.now(), stale = false) {
+function fmtReset(iso, reached, pace, nowMs = Date.now()) {
   const parts = [];
   let resetPassed = false;
   if (iso) {
@@ -756,13 +722,9 @@ function fmtReset(iso, reached, pace, nowMs = Date.now(), stale = false) {
     const ms = t - nowMs;
     if (!isNaN(ms)) {
       if (ms <= 0) {
-        if (stale) {
-          resetPassed = true;
-          const abs = fmtUpdatedTooltip(iso, nowMs, T);
-          parts.push(abs ? T.resetPassed(abs) : T.resetPassedNoTime);
-        } else {
-          parts.push(T.resetSoon);
-        }
+        resetPassed = true;
+        const abs = fmtUpdatedTooltip(iso, nowMs, T);
+        parts.push(abs ? T.resetPassed(abs) : T.resetPassedNoTime);
       } else {
         const mins = Math.round(ms / 60000);
         const days = Math.floor(mins / 1440);
@@ -979,21 +941,17 @@ function handle(index, name, enabled) {
 function render(doc) {
   lastDoc = doc;
   const now = Date.now();
-  const pushTs = Date.parse(doc.generatedAt);
-  const pushAge = Number.isFinite(pushTs) ? now - pushTs : NaN;
-  const meta = document.getElementById("meta");
-  meta.className = pushAge > STALE_MIN * 60000 ? "stale" : "";
-  meta.textContent = meta.className ? T.stale.replace(/^ · /,"") : "";
+  document.getElementById("meta").textContent = doc.failed ? T.loadErr : "";
   const app = document.getElementById("app");
   app.replaceChildren();
   const list = doc.accounts || [];
   if (!list.length) app.append(el("div","note",IS_KO ? "표시할 사용량 없음" : "No usage available"));
   const movable = list.length > 1 && list.every(a => a.orderId);
   app.classList.add("meter-view");
-  const actSt = activityState(doc, now);
+  const actSt = { nowMs: now };
 
   list.forEach((a, idx) => {
-    const staleCard = a.status !== "available" || !isFresh(a.observedAt, now, OBS_FRESH_MS);
+    const staleCard = a.status !== "available" || a.retained;
     const windows = displayWindows(a);
     const balances = a.balances || [];
     const details = a.details || [];
@@ -1013,18 +971,17 @@ function render(doc) {
     head.append(handle(idx, a.name, movable), title);
     if (a.orderId) head.append(refreshButton(a.orderId, a.name));
     card.append(head);
-    if (staleCard) {
+    if (a.status !== "available") {
       const message = a.status === "pending" ? (IS_KO ? "아직 갱신하지 않음" : "Not fetched yet")
-        : a.status === "available" ? (IS_KO ? "오래된 사용량" : "Outdated usage")
+        : a.problem === "deferred" ? (IS_KO ? "갱신 보류 · 마지막 성공 기록" : "Refresh deferred · Last successful reading")
         : T.unavail(a.problem) + (a.cached ? (IS_KO ? " · 마지막 성공 기록" : " · Last successful reading") : "");
       card.append(el("div", hasBody ? "note stale-note" : "note", message));
     }
 
     const body = staleCard && hasBody ? el("div", "stale-body") : card;
-    const allowActivity = !staleCard;
-    const forecastAt = staleCard ? null : a.observedAt || a.successfulAt || null;
+    const forecastAt = a.forecastAt;
     const rowDetails = new Map();
-    if (allowActivity) {
+    if (a.canEstimate) {
       for (const pool of accountPools(a, windows)) {
         const details = poolDetails(a, pool, actSt, T);
         if (pool.five && details.five) rowDetails.set(pool.five, { pool, detail: details.five });
@@ -1034,8 +991,8 @@ function render(doc) {
     for (const w of windows) {
       const remaining = w.remainingPct ?? (w.usedPct == null ? null : 100 - w.usedPct);
       const rem = remaining == null ? null : Math.max(0, Math.min(100, remaining));
-      const resetMs = w.resetsAt ? Date.parse(w.resetsAt) : NaN;
-      const resetPassed = staleCard && Number.isFinite(resetMs) && resetMs <= now;
+      const resetPassed = w.expired;
+      const allowActivity = a.canEstimate && !resetPassed;
       const row = el("div", resetPassed ? "row reset-passed" : "row");
       if (w.id && row.setAttribute) row.setAttribute("data-window-id", w.id);
       const top = el("div", "row-top");
@@ -1079,7 +1036,7 @@ function render(doc) {
       }
 
       content.append(allowActivity ? activityMeter(bar, a, w, rem, actSt, tone, limit) : bar);
-      const subText = fmtReset(w.resetsAt, rem === 0, pace, now, staleCard);
+      const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
       if (subText) content.append(el("div", "sub", subText));
       if (anchored) {
         row.classList.add("has-pool-popup");
@@ -1122,9 +1079,9 @@ function render(doc) {
       if (num(b.used)) info.push(amount(b.used) + (IS_KO ? " 사용" : " used"));
       if (num(b.limit)) info.push((IS_KO ? "한도 " : "Limit ") + amount(b.limit));
       kv.append(el("span", "", info.join(" · ") || "—"));
-      if (num(b.remaining)) addPin(kv,b);
+      if (b.canPin) addPin(kv,b);
       body.append(kv);
-      if (b.resetsAt) body.append(el("div","sub",fmtReset(b.resetsAt,false,null,now,staleCard)));
+      if (b.resetsAt) body.append(el("div","sub",fmtReset(b.resetsAt,false,null,now)));
     }
 
     for (const d of details) {

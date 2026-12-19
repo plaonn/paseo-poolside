@@ -52,7 +52,16 @@ export function sampler(
       view.storageError = !save();
       return true;
     } catch {
-      if (!target) view = { ...view, failed: true };
+      if (!target || target === "all") view = { ...view, failed: true };
+      else
+        view = {
+          ...view,
+          cards: view.cards.map((card) =>
+            card.orderId === target && card.status === "available"
+              ? { ...card, status: "unavailable", cached: true }
+              : card,
+          ),
+        };
       return false;
     }
   }

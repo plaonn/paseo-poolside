@@ -129,11 +129,13 @@ test("manual refresh waits for polling, suppresses duplicates and never retries 
   resume();
   assert.equal(await pending, false);
   assert.equal(service.read().cards.length, 1);
+  assert.equal(service.read().failed, true);
+  assert.equal(project(service.read())!.accounts[0].forecastAt, null);
   controller.abort();
   assert.equal(await service.refresh("all"), false);
   assert.equal(calls, 2);
 });
-test("failed and deferred reports retain readings only in detail and never train", () => {
+test("failed and deferred reports retain readings on both surfaces without estimates", () => {
   const state: Store = {};
   const e = fixture("x");
   for (const error of [
@@ -152,10 +154,13 @@ test("failed and deferred reports retain readings only in detail and never train
     assert.equal(a.balances![0].limit, 20);
     assert.equal(a.balances![0].resetsAt, iso(90000));
     assert.doesNotMatch(JSON.stringify(a), /sensitive/);
-    assert.ok(
-      summary(data, now).every((row) =>
-        row.values.every((v) => v.left === null),
-      ),
+    assert.equal(a.canEstimate, false);
+    assert.equal(a.forecastAt, null);
+    const rows = summary(data, now, [a.balances![0].pinKey!]);
+    assert.ok(rows.every((row) => row.retained));
+    assert.deepEqual(
+      rows.map((row) => row.values.map(readingText)),
+      [["24%", "67%"], ["$8"]],
     );
   }
   assert.deepEqual(state, {});
@@ -182,4 +187,55 @@ test("pin keys isolate accounts, windows and balances through reordering, expiry
   const only = collect([a], {}, now);
   assert.deepEqual(summary(only, now, [short, week]), []);
   assert.equal(project(only, [short, week])!.accounts[0].windows.length, 2);
+});
+
+test("a manual reading survives an hour, then each period expires independently", () => {
+  const raw = fixture("manual");
+  raw.report.windows[0].resetsAt = iso(7200000);
+  raw.report.balances[0].resetsAt = iso(5400000);
+  const history: Store = {};
+  const data = collect([{ ...raw, refresh: "manual" }], history, now + 3600000);
+  assert.deepEqual(history, {});
+  const pins = [data.cards[0].balances![0].pinKey!];
+  const values = (age: number) =>
+    summary(data, now + age, pins).flatMap((r) => r.values.map(readingText));
+  const card = project(data, pins, now + 3600000)!.accounts[0];
+  assert.equal(card.retained, false);
+  assert.equal(card.canEstimate, false);
+  assert.equal(card.forecastAt, iso(0));
+  assert.deepEqual(values(3600000), ["24%", "67%", "$8"]);
+  assert.deepEqual(values(5400000), ["24%", "67%", "—"]);
+  assert.deepEqual(values(7200000), ["—", "67%", "—"]);
+  const expired = project(data, pins, now + 7200000)!.accounts[0];
+  assert.equal(expired.windows[0].usedPct, null);
+  assert.equal(expired.windows[0].remainingPct, null);
+  assert.equal(expired.balances![0].remaining, null);
+  assert.equal(expired.balances![0].canPin, true);
+  assert.equal(expired.windows[1].remainingPct, 67);
+  assert.deepEqual(values(80000000), ["—", "—", "—"]);
+});
+
+test("single CLI failure only suppresses the affected forecast until recovery", async () => {
+  const rows = [fixture("a"), fixture("b")];
+  let fail = false;
+  const service = sampler(
+    {},
+    () => true,
+    async (args) => {
+      if (fail) throw Error("synthetic CLI failure");
+      return args[0] === "inspect" ? rows[0] : rows;
+    },
+    new AbortController().signal,
+  );
+  await service.poll();
+  const key = service.read().cards[0].orderId!;
+  fail = true;
+  assert.equal(await service.refresh(key), false);
+  const cards = project(service.read())!.accounts;
+  assert.equal(cards[0].forecastAt, null);
+  assert.equal(cards[0].windows[0].remainingPct, 24);
+  assert.equal(cards[1].forecastAt, iso(0));
+  fail = false;
+  assert.equal(await service.refresh(key), true);
+  assert.equal(project(service.read())!.accounts[0].forecastAt, iso(0));
 });

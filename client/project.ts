@@ -1,13 +1,19 @@
-import { WEEK, type ViewData } from "../shared/report";
+import { WEEK, SKEW, fresh, type ViewData } from "../shared/report";
 
 const iso = (t: number | null | undefined) =>
   t == null ? null : new Date(t).toISOString();
 const round = (n: number) => Math.round(n * 1000) / 1000;
 
 // Translate only the already sanitized host snapshot. The frame cannot query the daemon.
-export function project(data: ViewData, overrides: string[] = []) {
+export function project(
+  data: ViewData,
+  overrides: string[] = [],
+  now = data.checked ?? Date.now(),
+) {
   const exceptions = new Set(overrides);
   if (data.checked === null) return null;
+  const expired = (reset: number | null | undefined) =>
+    reset != null && reset <= now;
   const counts = new Map<string, number>();
   const rank = new Map(data.order?.map((id, i) => [id, i]));
   const accounts = data.cards.map((card) => {
@@ -16,22 +22,38 @@ export function project(data: ViewData, overrides: string[] = []) {
     counts.set(source, n);
     const multiple =
       data.cards.filter((c) => (c.source ?? c.title) === source).length > 1;
-    const windows = card.meters.map((m) => ({
-      id: m.id,
-      pinKey: m.pinKey,
-      pinned: !exceptions.has(m.pinKey ?? ""),
-      label: m.label,
-      durationSeconds: m.seconds,
-      resetsAt: iso(m.reset),
-      runsOutAt: iso(m.runsOut),
-      tone: m.tone,
-      usedPct: m.used,
-      remainingPct: m.remaining,
-    }));
+    // Each quota expires on its own reset. Age only gates the measured ruler.
+    const retained = data.failed || !!card.cached;
+    const current = card.status === "available" && !retained;
+    const forecastAt =
+      current && card.observed !== null && card.observed <= now + SKEW
+        ? iso(card.observed)
+        : null;
+    const canEstimate = current && fresh(card.observed, now);
+
+    const windows = card.meters.map((m) => {
+      const passed = expired(m.reset);
+      return {
+        id: m.id,
+        pinKey: m.pinKey,
+        pinned: !exceptions.has(m.pinKey ?? ""),
+        label: m.label,
+        durationSeconds: m.seconds,
+        resetsAt: iso(m.reset),
+        runsOutAt: iso(m.runsOut),
+        tone: m.tone,
+        expired: passed,
+        usedPct: passed ? null : m.used,
+        remainingPct: passed ? null : m.remaining,
+      };
+    });
     const rulers = card.meters
       .filter((m) => m.seconds === WEEK)
       .map((m) => {
-        const s = m.scale;
+        const activePair =
+          !expired(m.reset) &&
+          windows.some((w) => w.id === m.paired && !w.expired);
+        const s = canEstimate && activePair ? m.scale : null;
         const ids = { weeklyId: m.id, fiveHourId: m.paired };
         if (!s)
           return {
@@ -67,6 +89,9 @@ export function project(data: ViewData, overrides: string[] = []) {
       plan: card.plan,
       accountLabel: card.accountLabel,
       cached: card.cached,
+      retained,
+      forecastAt,
+      canEstimate,
       icon: card.icon,
       status: card.status,
       problem: card.problem,
@@ -74,18 +99,24 @@ export function project(data: ViewData, overrides: string[] = []) {
       successfulAt: iso(card.successful),
       windows,
       activity: { rulers },
-      balances: card.balances?.map((b) => ({
-        ...b,
-        resetsAt: iso(b.reset),
-        pinKey: b.pinKey,
-        pinned: exceptions.has(b.pinKey ?? ""),
-      })),
+      balances: card.balances?.map((b) => {
+        const passed = expired(b.reset);
+        return {
+          ...b,
+          canPin: b.remaining !== null,
+          remaining: passed ? null : b.remaining,
+          used: passed ? null : b.used,
+          limit: passed ? null : b.limit,
+          resetsAt: iso(b.reset),
+          pinKey: b.pinKey,
+          pinned: exceptions.has(b.pinKey ?? ""),
+        };
+      }),
       details: card.details,
     };
   });
   return {
-    generatedAt: iso(data.checked),
-    activity: { version: 2 },
+    failed: data.failed,
     accounts: accounts.sort(
       (a, b) =>
         (rank.get(a.orderId ?? "") ?? rank.size) -

@@ -56,7 +56,12 @@ export function SummaryBar({
         const data = await read({});
         if (active) setSnapshot({ host: host.id, data });
       } catch {
-        if (active) setSnapshot(undefined);
+        if (active)
+          setSnapshot((previous) =>
+            previous?.host === host.id
+              ? { host: host.id, data: { ...previous.data, failed: true } }
+              : undefined,
+          );
       }
       if (active) timer = setTimeout(update, 15000);
     }
@@ -249,6 +254,7 @@ function Inline({
           <View
             key={i}
             style={{
+              opacity: row.retained ? 0.65 : 1,
               flexDirection: "row",
               alignItems: "center",
               maxWidth: "100%",
@@ -313,6 +319,7 @@ function Rows({ rows, size, colors: c }: ContentProps) {
         <View
           key={i}
           style={{
+            opacity: row.retained ? 0.65 : 1,
             flexDirection: "row",
             alignItems: "center",
             flexWrap: "wrap",

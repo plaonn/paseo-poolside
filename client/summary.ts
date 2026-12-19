@@ -1,8 +1,9 @@
-import { FIVE, WEEK, fresh, type ViewData } from "../shared/report";
+import { FIVE, WEEK, type ViewData } from "../shared/report";
 import { project } from "./project";
 
 export type Reading = { label: string; left: number | null; amount?: string };
 export type Line = {
+  retained?: boolean;
   name: string;
   values: Reading[];
   icon?: string;
@@ -26,13 +27,9 @@ export function summary(
   now: number,
   overrides: string[] = [],
 ): Line[] {
-  const doc = project(data, overrides);
+  const doc = project(data, overrides, now);
   if (!doc) return [];
   return doc.accounts.flatMap((card) => {
-    const live =
-      !data.failed &&
-      card.status === "available" &&
-      fresh(Date.parse(card.observedAt ?? ""), now);
     const read = (m: (typeof card.windows)[number]): Reading => {
       const label =
         m.durationSeconds === FIVE
@@ -44,8 +41,7 @@ export function summary(
         m.remainingPct ?? (m.usedPct === null ? null : 100 - m.usedPct);
       return {
         label,
-        left:
-          live && (!m.resetsAt || Date.parse(m.resetsAt) > now) ? left : null,
+        left,
       };
     };
     const rows: Line[] = [];
@@ -55,6 +51,7 @@ export function summary(
       rows.push({
         name: pool ? card.name + " · " + pool : card.name,
         values,
+        retained: card.retained,
         icon: card.icon,
         provider: card.source.startsWith("source-") ? undefined : card.source,
         qualifier: [account, pool].filter(Boolean).join(" "),
@@ -102,7 +99,7 @@ export function summary(
     for (const b of card.balances ?? []) {
       if (!b.pinned) continue;
       const amount =
-        live && b.remaining !== null && (b.reset == null || b.reset > now)
+        b.remaining !== null
           ? b.unit === "usd"
             ? "$" + b.remaining
             : String(b.remaining) +

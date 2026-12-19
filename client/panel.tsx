@@ -45,7 +45,10 @@ function Usage({ theme, host, openSettings }: Props) {
         const data = await read({ detail: true });
         if (!disposed && request === revision.current) setSnapshot(data);
       } catch {
-        if (!disposed) post({ failed: true });
+        if (!disposed && request === revision.current) {
+          setSnapshot((prev) => prev && { ...prev, failed: true });
+          post({ failed: true });
+        }
       }
       if (!disposed) timer = setTimeout(update, 15000);
     }
@@ -60,7 +63,7 @@ function Usage({ theme, host, openSettings }: Props) {
   useEffect(() => {
     if (!ready || !snapshot) return;
     post({
-      doc: project(snapshot, overrides),
+      doc: project(snapshot, overrides, Date.now()),
       colors: theme.colors,
       failed: snapshot.failed,
       pinsReady: !!overrides,
@@ -88,10 +91,9 @@ function Usage({ theme, host, openSettings }: Props) {
       } catch {}
       refreshing.current = false;
       post({ refreshed: ok });
-      if (ok) {
-        setGeneration((n) => n + 1);
-        changes.forEach((notify) => notify(host.id));
-      }
+      // A failed refresh may still return a retained host snapshot.
+      setGeneration((n) => n + 1);
+      changes.forEach((notify) => notify(host.id));
       return;
     }
     if ("pin" in input) {

@@ -29,12 +29,12 @@ Open either entry and use the pin beside a period or balance. All periods start 
 
 ## Read the meters
 
-Both sidebar entries show the remaining percentages for each pool and add neutral bars when space permits. A dash indicates a missing or outdated reading. Open either entry to see the same dashboard. Select a five-hour or weekly row for details. Drag a card by its handle or focus the handle and use the up and down arrow keys to change the order. The host saves the order for all its clients in `plugin-data/poolside/card-order.json` using hashed identifiers. The isolated HTML frame has no network or persistent browser storage.
+Both sidebar entries show the remaining percentages for each pool and add neutral bars when space permits. A dash marks a missing value or a period whose reset has passed. Open either entry to see the same dashboard. Select a five-hour or weekly row for details. Drag a card by its handle or focus the handle and use the up and down arrow keys to change the order. The host saves the order for all its clients in `plugin-data/poolside/card-order.json` using hashed identifiers. The isolated HTML frame has no network or persistent browser storage.
 
 - The fill shows the percentage remaining. The vertical marker tracks time remaining in the current five-hour window. A fill ending before the marker means usage is ahead of an even pace.
 - Weekly cuts estimate how much of the week one full five-hour allowance consumes. The outlined interval is aligned to the estimated opening when uncertainty permits. Otherwise it starts at the remaining balance.
 - One sample gives a baseline. The scale needs movement in both windows. Weak estimates have no cuts. Preliminary estimates have wider uncertainty. Even a precise estimate is a measurement, not a provider guarantee.
-- Empty lists, unfetched reports, missing percentages and expired windows do not imply zero usage. Readings older than 20 minutes lose their live overlays. A failed host read shows a load error.
+- Empty lists, unfetched reports, missing percentages and expired windows do not imply zero usage. The last reported allowance stays visible until its own reset, including for manual sources. The 20-minute observation limit applies to the measured weekly scale and related overlays. A failed read suppresses forecasts and dims any retained readings on both surfaces.
 
 ## Collection and privacy
 
