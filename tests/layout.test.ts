@@ -1,10 +1,13 @@
+import { URL } from "node:url";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
   inlineLayout,
   poolName,
-  measureLabels,
-  rowLayout,
+  inlineLabels,
+  rowSlots,
+  iconSize,
   period,
 } from "../client/layout";
 import { summary, type Line } from "../client/summary";
@@ -47,47 +50,45 @@ test("the whole entry advances through wrap, values, compact labels, full labels
   assert.equal(period("1w", 1, "wrapped"), "");
 });
 
-test("row layout reserves 100% even for 8%, accommodates decimals and aligns tracks", () => {
-  const onlyPair = lines.slice(0, 1);
-  const layout = rowLayout(lines, measured, 303);
-  assert.deepEqual(rowLayout(onlyPair, measured, 303), layout);
-  assert.equal(layout.number, 35);
-  assert.equal(layout.unit, 16);
-  assert.equal(layout.area % 2, 0);
-  assert.equal(layout.showMeters, true);
-  assert.equal(rowLayout(lines, measured, 175).stacked, true);
-  const decimals: Line[] = [
-    { name: "D", values: [{ left: 99.99, label: "5h" }] },
-  ];
-  const widths = new Map<string, number>(measured);
-  widths.set(">99.9%", 45.5);
-  assert.equal(rowLayout([...lines, ...decimals], widths, 303).number, 47);
-  assert(measureLabels(onlyPair, false).includes("100%"));
+test("row slots stay stable across whole and decimal readings, empty values and row order", () => {
+  const decimal: Line = {
+    ...lines[0],
+    values: [
+      { left: 100, label: "5h" },
+      { left: 36.2, label: "1w" },
+    ],
+  };
+  const normal = rowSlots(lines, 12);
+  assert.deepEqual(rowSlots([decimal, ...lines], 12), normal);
+  assert.deepEqual(rowSlots([...lines, decimal], 12), normal);
+  assert.deepEqual(
+    rowSlots([{ ...decimal, values: [{ left: null, label: "1w" }] }], 12),
+    normal,
+  );
+  assert.deepEqual(
+    rowSlots(
+      [
+        {
+          ...decimal,
+          values: [{ left: null, label: "", amount: "80000 credits" }],
+        },
+      ],
+      12,
+    ),
+    normal,
+  );
+  assert.equal(
+    rowSlots([decimal], 16).percentage,
+    (normal.percentage * 16) / 12,
+  );
+  assert.equal(rowSlots([decimal], 16).period, (normal.period * 16) / 12);
 });
 
-test("rounded text measurements leave room for the percent sign in both columns", () => {
-  const rows = [
-    ...lines,
-    {
-      name: "Antigravity",
-      qualifier: "Gemini",
-      provider: "antigravity",
-      values: [
-        { left: 100, label: "5h" },
-        { left: 36.2, label: "1w" },
-      ],
-    },
-  ];
-  const widths = new Map<string, number>(measured);
-  widths.set("Gemini", 38);
-  widths.set("36.2%", 37);
-  assert(measureLabels(rows, false).includes("36.2%"));
-  for (const available of [287, 303]) {
-    const layout = rowLayout(rows, widths, available);
-    assert.equal(layout.number, 38);
-    assert.equal(layout.stacked, false);
-    assert.equal(layout.showMeters, true);
-    assert.deepEqual(rowLayout(rows.toReversed(), widths, available), layout);
+test("bound markers reserve more room for all percentage slots", () => {
+  const standard = rowSlots(lines, 12);
+  for (const left of [0.01, 99.99]) {
+    const row = { ...lines[0], values: [{ left, label: "5h" }] };
+    assert.ok(rowSlots([...lines, row], 12).percentage > standard.percentage);
   }
 });
 
@@ -134,35 +135,39 @@ test("both layouts keep account numbers, multi-pool names and unknown text fallb
   assert.equal(inlineLayout(rows, new Map(), 600).track, 0);
 });
 
-test("pool rows reserve only the widest rendered identity and give all remaining space to the readings", () => {
-  const widths = new Map<string, number>(measured);
-  widths.set("Gemini", 38.3);
-  widths.set("3P", 15);
-  widths.set("Other", 75.5);
+test("icon-only rows leave space for meters and named pools share a minimum", () => {
+  const icons = rowSlots(lines, 12);
+  assert.equal(icons.identity, iconSize);
   const pools = [
     ...lines,
     { ...lines[0], qualifier: "Gemini" },
     { ...lines[0], qualifier: "3P" },
   ];
-  const labels = measureLabels(pools, false);
-  assert(labels.includes("Gemini") && labels.includes("3P"));
-  assert(!labels.includes("Alpha"));
-  // 14px icon + 4px gap + 39px text + 6px before the meters.
-  assert.equal(rowLayout(pools, widths, 303).area, 240);
-  assert.equal(rowLayout(pools.toReversed(), widths, 403).area, 340);
-  assert.equal(rowLayout(lines, widths, 304).area, 284);
-  const fallback = { name: "Other", values: lines[1].values };
-  assert.equal(rowLayout([...pools, fallback], widths, 304).area, 222);
-  assert.equal(rowLayout([fallback], widths, 305).area, 223);
+  assert.ok(rowSlots(pools, 12).identity > icons.identity);
+  assert.deepEqual(rowSlots(pools, 12), rowSlots(pools.toReversed(), 12));
+  const labels = inlineLabels(pools);
+  assert(
+    labels.includes("Gemini") &&
+      labels.includes("3P") &&
+      !labels.includes("Alpha"),
+  );
+  assert(labels.includes(" 5h") && labels.includes(" 1w"));
 });
 
-test("a long fallback label can stack without squeezing the readings", () => {
-  const widths = new Map<string, number>(measured);
-  widths.set("Long provider", 185);
-  const rows = [...lines, { name: "Long provider", values: lines[0].values }];
-  const narrow = rowLayout(rows, widths, 300);
-  assert.equal(narrow.stacked, true);
-  assert.equal(narrow.area, 300);
-  assert.equal(narrow.showMeters, true);
-  assert.equal(rowLayout(rows, widths, 480).stacked, false);
+test("per-pool rows render without measuring, clipping or duplicating labels", () => {
+  const source = readFileSync(
+    new URL("../client/summary-bar.tsx", import.meta.url),
+    "utf8",
+  );
+  const rows = source.slice(source.indexOf("function Rows("));
+  assert.match(rows, /flexWrap: "wrap"/);
+  assert.match(rows, /flexShrink: 0/);
+  assert.doesNotMatch(
+    rows,
+    /onLayout|inlineLabels|numberOfLines|ellipsizeMode|opacity: 0,/,
+  );
+  assert.doesNotMatch(
+    source.slice(0, source.indexOf("function MeasuredInline(")),
+    /onLayout|inlineLabels\(/,
+  );
 });

@@ -17,7 +17,7 @@ Allow Poolside in the app. Choose **Poolside (Header)** for the top of the sideb
 
 Both layouts use provider icons. Short labels distinguish pools such as Gemini and 3P, and numbers distinguish multiple accounts. Sources without a known icon keep their names.
 
-By default each pool gets a row. The longest icon and label combination sets the first column width. The 5h and 1w meters share the remaining space equally, with percentages aligned on the right. A single period uses the entire meter area.
+By default each pool gets a row. The name, percentage and period columns share minimum widths that scale with the interface font. The 5h and 1w bars shrink as the text needs more room. A single period gets the full reading area. On narrow screens, readings can move below the pool name or wrap as whole units.
 
 Enable **One-line summary** in **Settings → Plugins → Poolside** to fit multiple pools on a line. Poolside measures the whole entry before showing bars. As space shrinks it drops all bars together, then period labels on pairs, then the remaining period labels. Paired percentages always read 5h first and 1w second. Pools wrap as needed, with no line limit. Open the summary for full names and periods.
 

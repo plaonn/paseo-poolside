@@ -28,13 +28,13 @@ export function period(label: string, count: number, mode: Mode) {
   return label;
 }
 
-export function measureLabels(rows: Line[], inline: boolean) {
-  const labels = new Set<string>(inline ? [] : ["100%", "5h", "1w"]);
+export function inlineLabels(rows: Line[]) {
+  const labels = new Set<string>();
   for (const row of rows) {
     labels.add(poolName(row));
     for (const v of row.values) {
       labels.add(readingText(v));
-      labels.add(inline ? " " + v.label : v.label);
+      labels.add(" " + v.label);
     }
   }
   labels.delete("");
@@ -75,40 +75,16 @@ export function inlineLayout(rows: Line[], widths: Widths, available: number) {
   };
 }
 
-export function rowLayout(rows: Line[], widths: Widths, available: number) {
-  const width = (label: string) => Math.ceil(widths.get(label) ?? 0);
-  // onLayout can round a fractional text width down before we receive it.
-  // Take one pixel from every track to keep the two columns aligned.
-  const widest = Math.max(
-    width("100%"),
-    ...rows.flatMap((row) =>
-      row.values.map((v) => (v.amount ? 0 : width(readingText(v)))),
-    ),
+// Shared minimums in type-relative units. Text keeps its intrinsic width
+// when a font, accessibility scale or longer label needs more room.
+export function rowSlots(rows: Line[], size: number) {
+  const named = rows.some((row) => poolName(row) !== "");
+  const bounds = rows.some((row) =>
+    row.values.some((v) => v.left !== null && /^[<>]/.test(readingText(v))),
   );
-  const number = widest + 1;
-  const unit = Math.max(width("5h"), width("1w"));
-  const count = rows.some((r) => r.values.length === 2) ? 2 : 1;
-  const text = number + 4 + unit;
-  const minimum = Math.max(
-    count * text + (count - 1) * valueGap,
-    ...rows.flatMap((r) => r.values.map((v) => width(v.amount ?? ""))),
-  );
-  // Reserve one shared label column, even for icon-only rows. Keep text
-  // readable on narrow screens by moving the readings below the identity.
-  const identity = Math.max(
-    0,
-    ...rows.map((row) => identityWidth(row, widths)),
-  );
-  const remaining = available - identity - iconGap;
-  const stacked = remaining < minimum + count * (meterGap + minMeter);
-  const target = stacked ? available : remaining;
-  const area = Math.floor(target / count) * count;
-  const slot = Math.floor((area - (count - 1) * valueGap) / count);
   return {
-    number,
-    unit,
-    area,
-    stacked,
-    showMeters: slot >= text + meterGap + minMeter,
+    identity: named ? iconSize + qualifierGap + size * 3.5 : iconSize,
+    percentage: size * (bounds ? 4.25 : 3.25),
+    period: size * 1.5,
   };
 }

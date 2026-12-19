@@ -12,8 +12,8 @@ import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
   inlineLayout,
   poolName,
-  rowLayout,
-  measureLabels,
+  rowSlots,
+  inlineLabels,
   period,
   iconSize,
   iconGap,
@@ -47,7 +47,6 @@ export function SummaryBar({
   const [snapshot, setSnapshot] = useState<
     { host: string; data: ViewData } | undefined
   >();
-  const [width, setWidth] = useState(0);
   const [hover, setHover] = useState(false);
   useEffect(() => {
     let active = true;
@@ -96,7 +95,6 @@ export function SummaryBar({
       onPress={() => openScreen({ screenId: "usage" })}
       onHoverIn={() => setHover(true)}
       onHoverOut={() => setHover(false)}
-      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       style={({ pressed }) => ({
         paddingHorizontal: 8,
         paddingVertical: 7,
@@ -107,28 +105,25 @@ export function SummaryBar({
           pressed || hover || selected ? c.surface2 : "transparent",
       })}
     >
-      <SummaryContent
-        rows={rows}
-        inline={inline}
-        available={Math.max(0, width - 16)}
-        size={size}
-        colors={c}
-      />
+      {inline ? (
+        <MeasuredInline rows={rows} size={size} colors={c} />
+      ) : (
+        <Rows rows={rows} size={size} colors={c} />
+      )}
     </Pressable>
   );
 }
 
 type ContentProps = {
   rows: Line[];
-  inline: boolean;
-  available: number;
   size: number;
   colors: PluginSidebarItemProps["theme"]["colors"];
 };
 
-function SummaryContent(props: ContentProps) {
-  const { rows, inline, size, available, colors } = props;
-  const labels = measureLabels(rows, inline);
+function MeasuredInline(props: ContentProps) {
+  const { rows, size, colors } = props;
+  const [available, setAvailable] = useState(0);
+  const labels = inlineLabels(rows);
   // Measure using the same font and tabular digits as the visible values.
   const [metrics, setMetrics] = useState<Widths>(new Map());
   const ids = new Set(labels.map((label) => size + ":" + label));
@@ -142,7 +137,7 @@ function SummaryContent(props: ContentProps) {
     fontVariant: ["tabular-nums"] as ["tabular-nums"],
   };
   return (
-    <>
+    <View onLayout={(e) => setAvailable(e.nativeEvent.layout.width)}>
       <View
         pointerEvents="none"
         accessibilityElementsHidden
@@ -180,16 +175,8 @@ function SummaryContent(props: ContentProps) {
           })}
         </View>
       </View>
-      {inline ? (
-        <Inline
-          {...props}
-          widths={widths}
-          available={measured ? available : 0}
-        />
-      ) : (
-        <Rows {...props} widths={widths} />
-      )}
-    </>
+      <Inline {...props} widths={widths} available={measured ? available : 0} />
+    </View>
   );
 }
 
@@ -239,7 +226,7 @@ function Inline({
   widths,
   size,
   colors: c,
-}: ContentProps & { widths: Widths }) {
+}: ContentProps & { widths: Widths; available: number }) {
   const { mode, track } = inlineLayout(rows, widths, available);
   const wrap = mode === "wrapped";
   const text = {
@@ -312,89 +299,79 @@ function Inline({
   );
 }
 
-function Rows({
-  rows,
-  widths,
-  available,
-  size,
-  colors: c,
-}: ContentProps & { widths: Widths }) {
-  const { area, stacked, number, unit, showMeters } = rowLayout(
-    rows,
-    widths,
-    available,
-  );
+function Rows({ rows, size, colors: c }: ContentProps) {
+  const slots = rowSlots(rows, size);
+  const text = {
+    fontSize: size,
+    color: c.foreground,
+    fontVariant: ["tabular-nums"] as ["tabular-nums"],
+    flexShrink: 0,
+  };
   return (
     <View style={{ gap: 4 }}>
       {rows.map((row, i) => (
         <View
           key={i}
           style={{
-            flexDirection: stacked ? "column" : "row",
-            alignItems: stacked ? "stretch" : "center",
-            gap: stacked ? 2 : iconGap,
+            flexDirection: "row",
+            alignItems: "center",
+            flexWrap: "wrap",
+            columnGap: iconGap,
+            rowGap: 2,
           }}
         >
-          <View style={stacked ? undefined : { flex: 1 }}>
+          <View style={{ minWidth: slots.identity, maxWidth: "100%" }}>
             <PoolIdentity row={row} size={size} color={c.foreground} />
           </View>
           <View
             style={{
-              width: area,
               flexDirection: "row",
-              gap: valueGap,
+              flexGrow: 1,
+              maxWidth: "100%",
               flexWrap: "wrap",
-              justifyContent: "flex-end",
+              gap: valueGap,
             }}
           >
-            {row.values.map((v, j) => {
-              const slot = Math.floor(
-                (area - valueGap * (row.values.length - 1)) / row.values.length,
-              );
-              const meter = slot - number - (v.label ? unit + 4 : 0) - meterGap;
-              return (
-                <View
-                  key={j}
+            {row.values.map((v, j) => (
+              <View
+                key={j}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "flex-end",
+                  flexGrow: 1,
+                  maxWidth: "100%",
+                  gap: meterGap,
+                }}
+              >
+                {v.left !== null ? (
+                  <Meter left={v.left} color={c.foreground} />
+                ) : !v.amount ? (
+                  <View style={{ flex: 1 }} />
+                ) : null}
+                <Text
                   style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 4,
-                    justifyContent: "flex-end",
-                    width: Math.min(area, Math.max(slot, number + unit + 4)),
+                    ...text,
+                    minWidth: v.amount ? undefined : slots.percentage,
+                    maxWidth: v.amount ? "100%" : undefined,
+                    textAlign: "right",
                   }}
                 >
-                  {v.left !== null &&
-                    meter > 0 &&
-                    (showMeters || row.values.length === 1) && (
-                      <Meter width={meter} left={v.left} color={c.foreground} />
-                    )}
+                  {readingText(v)}
+                </Text>
+                {!!v.label && (
                   <Text
-                    numberOfLines={v.amount ? undefined : 1}
                     style={{
-                      minWidth: v.amount ? 0 : number,
-                      maxWidth: "100%",
-                      fontSize: size,
-                      color: c.foreground,
-                      fontVariant: ["tabular-nums"],
-                      textAlign: "right",
+                      ...text,
+                      minWidth: slots.period,
+                      color: c.foregroundMuted,
                     }}
                   >
-                    {readingText(v)}
+                    {v.label}
                   </Text>
-                  {!!v.label && (
-                    <Text
-                      style={{
-                        width: unit,
-                        fontSize: size,
-                        color: c.foregroundMuted,
-                      }}
-                    >
-                      {v.label}
-                    </Text>
-                  )}
-                </View>
-              );
-            })}
+                )}
+              </View>
+            ))}
           </View>
         </View>
       ))}
@@ -409,10 +386,18 @@ function Meter({
 }: {
   left: number;
   color: string;
-  width: number;
+  width?: number;
 }) {
   return (
-    <View style={{ width, height: 6, borderRadius: 3, overflow: "hidden" }}>
+    <View
+      style={{
+        width,
+        flex: width === undefined ? 1 : undefined,
+        height: 6,
+        borderRadius: 3,
+        overflow: "hidden",
+      }}
+    >
       <View
         style={{
           position: "absolute",
