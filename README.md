@@ -2,6 +2,10 @@
 
 Poolside is a usage panel for Paseo. It shows remaining allowances, reset countdowns and a measured weekly scale for matching five-hour windows. It runs on the selected host without a separate dashboard service.
 
+![Poolside dialog over a Paseo workspace, with five-hour and weekly meters for Claude, Codex and Antigravity](assets/usage-modal.png)
+
+Screenshots use sample data.
+
 ## Install
 
 Use Paseo 0.21.3 or later on both the host and the app. The host needs the Paseo CLI on its daemon PATH or in `PASEO_CLI`. Enable plugins on the intended host before installing. Review the code first, since Paseo plugins run unsandboxed.
@@ -17,6 +21,8 @@ Select either summary to open usage over the current workspace. Paseo shows a ce
 
 ## Sidebar layout
 
+![Sidebar with one pool per row by default, next to the One-line summary layout with several pools on each line](assets/sidebar-layouts.png)
+
 Both layouts use provider icons. Short labels distinguish pools such as Gemini and 3P, and numbers distinguish multiple accounts. Sources without a known icon keep their names.
 
 By default each pool gets a row. As the sidebar narrows, Poolside shortens pool names (Gemini → Gem… → G…) while preserving account numbers. It then shrinks the bars, hides them, and finally hides period labels on paired readings (5h first, 1w second). Each step restores as much of the name as fits. Single readings keep their period. If the pair still cannot fit, the readings stack with labels restored and the pool icon aligned to the first reading.
@@ -30,6 +36,8 @@ The gear menu also lets you switch **Percentages** from **Remaining** (default) 
 Open either entry and use the pin beside a period or balance. All periods start pinned and balances start unpinned. Changes apply to both Poolside entries on this host and leave the built-in pins alone. The detail screen keeps every row. With everything unpinned, open **Poolside · —** to choose items again. The header gear opens display options and links to **Plugin settings**.
 
 ## Read the meters
+
+![Poolside dialog in Used mode, with the part of the Codex five-hour meter blocked by the weekly cap hatched](assets/used-mode.png)
 
 Both sidebar entries show the remaining percentages for each pool and add neutral bars when space permits. A dash marks a missing value or a period whose reset has passed. Open either entry to see the same dashboard. Select a five-hour or weekly row for details. Drag a card by its handle or focus the handle and use the up and down arrow keys to change the order. The host saves the order for all its clients in `plugin-data/poolside/card-order.json` using hashed identifiers. The isolated HTML frame has no network or persistent browser storage.
 
