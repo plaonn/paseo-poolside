@@ -22,8 +22,8 @@ const pool: Line = {
   ],
 };
 
-function layout(width: number, scale = 1, count = 2) {
-  const widths = new Map<string, number>([
+function metrics(scale = 1) {
+  return new Map<string, number>([
     ["Gemini", 44],
     ["Gemin…", 46],
     ["Gemi…", 38],
@@ -35,6 +35,10 @@ function layout(width: number, scale = 1, count = 2) {
     ["5h", 16 * scale],
     ["1w", 18 * scale],
   ]);
+}
+
+function layout(width: number, scale = 1, count = 2) {
+  const widths = metrics(scale);
   const line = { ...pool, values: pool.values.slice(0, count) };
   const slots = rowLayout([line], 13, widths, width);
   const config = Yoga.Config.create();
@@ -50,9 +54,9 @@ function layout(width: number, scale = 1, count = 2) {
     n.setGap(Yoga.GUTTER_COLUMN, gap);
     n.setFlexWrap(Yoga.WRAP_WRAP);
   }
-  function reading(parent: Node) {
+  function reading(parent: Node, basis: number | "100%") {
     const n = child(parent);
-    n.setFlexBasis(slots.flex.flexBasis);
+    n.setFlexBasis(basis);
     n.setFlexGrow(slots.flex.flexGrow);
     n.setFlexShrink(slots.flex.flexShrink);
     n.setMaxWidth(slots.flex.maxWidth);
@@ -60,36 +64,50 @@ function layout(width: number, scale = 1, count = 2) {
   }
   try {
     row(root, iconGap);
+    root.setAlignItems(
+      slots.wrapped ? Yoga.ALIGN_FLEX_START : Yoga.ALIGN_CENTER,
+    );
     const name = child(root);
     name.setFlexBasis(slots.identity);
     name.setHeight(16);
-    const values = reading(root);
+    const values = reading(root, slots.groupBasis[0]);
     row(values, valueGap);
-    const cells = line.values.map(() => {
-      const cell = reading(values);
+    const cells = slots.cells[0].map(({ basis, label, percentage }) => {
+      const cell = reading(values, slots.wrapped ? "100%" : basis);
+      cell.setJustifyContent(Yoga.JUSTIFY_FLEX_END);
       cell.setFlexDirection(Yoga.FLEX_DIRECTION_ROW);
       cell.setGap(Yoga.GUTTER_COLUMN, meterGap);
-      const meter = child(cell);
-      meter.setFlex(1);
-      meter.setHeight(6);
-      for (const width of [slots.percentage, slots.period]) {
+      const meter = slots.meter ? child(cell) : null;
+      meter?.setFlex(1);
+      meter?.setHeight(6);
+      for (const width of label ? [percentage, slots.period] : [percentage]) {
         const text = child(cell);
         text.setMinWidth(width);
         text.setMeasureFunc(() => ({ width, height: 16 }));
       }
-      return { cell, meter };
+      return { cell, meter, label };
     });
     root.calculateLayout(width, undefined, Yoga.DIRECTION_LTR);
     assert.equal(name.getComputedWidth(), 19 + widths.get(slots.texts[0])!);
     assert.equal(values.getComputedLeft() + values.getComputedWidth(), width);
-    return cells.map(({ cell, meter }) => {
-      assert.ok(meter.getComputedWidth() >= minMeter);
+    if (slots.wrapped && values.getComputedLeft() > 0) {
+      assert.equal(name.getComputedTop(), values.getComputedTop());
+    }
+    return cells.map(({ cell, meter, label }) => {
+      if (meter) assert.ok(meter.getComputedWidth() >= slots.meter);
+      const last = cell.getChild(cell.getChildCount() - 1);
+      assert.ok(
+        last.getComputedLeft() + last.getComputedWidth() <=
+          cell.getComputedWidth(),
+      );
       const end = cell.getComputedLeft() + cell.getComputedWidth();
       assert.ok(end <= values.getComputedWidth());
       return {
         y: cell.getComputedTop(),
         width: cell.getComputedWidth(),
         text: slots.texts[0],
+        meter: slots.meter,
+        label,
       };
     });
   } finally {
@@ -120,34 +138,55 @@ test("native rows reserve the pool name and distribute only the remaining width"
   }
 });
 
-test("narrow rows and larger text wrap whole periods", () => {
-  for (const [width, scale] of [
-    [120, 1],
-    [140, 1],
-    [220, 1],
-    [320, 2],
-  ]) {
-    const [a, b] = layout(width, scale);
-    assert.ok(b.y > a.y);
-    assert.equal(a.width, b.width);
-    if (width === 120) assert.equal(a.width, width);
+test("reduce tracks, then remove them, then omit paired labels, then stack", () => {
+  for (const [width, meter, labels, stack] of [
+    [223, minMeter, true, false],
+    [222, 8, true, false],
+    [207, 8, true, false],
+    [206, 0, true, false],
+    [173, 0, true, false],
+    [172, 0, false, false],
+    [125, 0, false, false],
+    [124, 0, true, true],
+    [120, 0, true, true],
+  ] as const) {
+    const [a, b] = layout(width);
+    assert.equal(a.meter, meter);
+    assert.deepEqual([a.label, b.label], labels ? ["5h", "1w"] : ["", ""]);
+    assert.equal(b.y > a.y, stack);
   }
+  assert.equal(layout(140)[1].y, 0);
+  assert.equal(layout(320, 2)[1].y, 0);
+  assert.ok(layout(190, 2)[1].y > 0);
+  assert.equal(layout(120, 1, 1)[0].label, "5h");
+});
+
+test("missing measurements do not collapse a wide name column", () => {
+  for (const missing of rowLabels([pool])) {
+    const widths = metrics();
+    widths.set(missing, 0);
+    assert.equal(rowLayout([pool], 13, widths, 320).texts[0], "Gemini");
+  }
+  assert.equal(rowLayout([pool], 13, new Map(), 320).texts[0], "Gemini");
+  assert.equal(rowLayout([pool], 13, metrics(), 0).texts[0], "Gemini");
 });
 
 test("shrink the name before wrapping and restore it as the sidebar grows", () => {
-  // Two 86px readings, 8px between them, 6px after the name, 14px icon, 4px gap and 1px rounding reserve.
+  // Two 87px readings, 8px between them, 6px after the name, 14px icon, 4px gap and 1px rounding reserve.
   for (const [width, text] of [
-    [249, "Gemini"],
-    [243, "Gemi…"],
-    [237, "Gem…"],
-    [229, "Ge…"],
-    [221, "G…"],
-    [220, "G…"],
+    [251, "Gemini"],
+    [245, "Gemi…"],
+    [239, "Gem…"],
+    [231, "Ge…"],
+    [223, "G…"],
+    [222, "Ge…"],
+    [206, "Gemini"],
+    [172, "Gemini"],
     [320, "Gemini"],
   ] as const) {
     const [a, b] = layout(width);
     assert.equal(a.text, text);
-    assert.equal(a.y === b.y, width >= 221);
+    assert.equal(a.y, b.y);
   }
   assert.equal(layout(220, 1, 1)[0].text, "Gemini");
 });
@@ -166,4 +205,20 @@ test("measure full account prefixes and never replace 3P with a wider 3…", () 
   const slots = rowLayout(rows, 13, widths, 220);
   assert.deepEqual(slots.texts, ["#12 G…", "#12 3P"]);
   assert.equal(slots.identity, 60);
+});
+
+test("only known 5h and 1w pairs hide periods, even with mixed single windows", () => {
+  const single = { ...pool, values: [pool.values[1]] };
+  const slots = rowLayout([pool, single], 13, metrics(), 150);
+  assert.deepEqual(
+    slots.cells.map((line) => line.map((c) => c.label)),
+    [["", ""], ["1w"]],
+  );
+  const reversed = { ...pool, values: pool.values.toReversed() };
+  const fallback = rowLayout([reversed], 13, metrics(), 150);
+  assert.ok(fallback.wrapped);
+  assert.deepEqual(
+    fallback.cells[0].map((c) => c.label),
+    ["1w", "5h"],
+  );
 });

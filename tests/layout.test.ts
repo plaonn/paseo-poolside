@@ -168,6 +168,11 @@ test("per-pool rows share one measured identity column and never measure themsel
     new URL("../client/summary-bar.tsx", import.meta.url),
     "utf8",
   );
+  const render = source.slice(
+    source.indexOf("labels={rowLabels(rows)}"),
+    source.indexOf("type ContentProps"),
+  );
+  assert.match(render, /available=\{available\}/);
   const rows = source.slice(source.indexOf("function Rows("));
   assert.match(rows, /flexWrap: "wrap"/);
   assert.equal(rows.match(/\.\.\.slots\.flex\b/g)?.length, 2);

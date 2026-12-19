@@ -19,7 +19,7 @@ Select either summary to open usage over the current workspace. Paseo shows a ce
 
 Both layouts use provider icons. Short labels distinguish pools such as Gemini and 3P, and numbers distinguish multiple accounts. Sources without a known icon keep their names.
 
-By default each pool gets a row. The name, percentage and period columns share minimum widths that scale with the interface font. The 5h and 1w bars shrink as the text needs more room. A single period gets the full reading area. As the sidebar narrows, Poolside shortens pool names first (for example, Gemini → Gem… → G…) and keeps account numbers intact. If the readings still cannot fit side by side, they wrap as whole units or move below the name.
+By default each pool gets a row. As the sidebar narrows, Poolside shortens pool names (Gemini → Gem… → G…) while preserving account numbers. It then shrinks the bars, hides them, and finally hides period labels on paired readings (5h first, 1w second). Each step restores as much of the name as fits. Single readings keep their period. If the pair still cannot fit, the readings stack with labels restored and the pool icon aligned to the first reading.
 
 Enable **One-line summary** from the gear menu in the **Poolside** dialog to fit multiple pools on a line. Poolside measures the whole entry before showing bars. As space shrinks it drops all bars together, then period labels on pairs, then the remaining period labels. Paired percentages always read 5h first and 1w second. Pools wrap as needed, with no line limit. Open the summary for full names and periods.
 

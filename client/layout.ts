@@ -182,17 +182,7 @@ export function rowSlots(rows: Line[], size: number, widths?: Widths) {
     ...values.map((v) => (v.amount ? 0 : width(readingText(v))))
   );
   const period = Math.max(size * 1.5, ...values.map((v) => width(v.label)));
-  // Yoga's native stretch behavior can resolve an auto basis to the entire
-  // sidebar at both nesting levels. Start each at one complete reading and
-  // distribute only the space left after the identity and gaps.
-  const reading = Math.ceil(minMeter + percentage + period + 2 * meterGap);
-  const flex = {
-    flexBasis: reading,
-    flexGrow: 1,
-    flexShrink: 0,
-    maxWidth: "100%",
-  } as const;
-  return { percentage, period, flex };
+  return { percentage, period };
 }
 
 export function rowLayout(
@@ -202,22 +192,83 @@ export function rowLayout(
   available: number,
 ) {
   const slots = rowSlots(rows, size, widths);
-  const count = Math.max(1, ...rows.map((r) => r.values.length));
-  const readings = count * slots.flex.flexBasis + (count - 1) * valueGap;
+  // Round text columns separately so Yoga cannot round the final label past its cell.
+  const periodWidth = Math.ceil(slots.period);
   const candidates = rows.map(rowNames);
-  const width = (text: string) =>
-    // Rounded layout events can undershoot a glyph by a fraction of a pixel.
-    text ? qualifierGap + Math.ceil(widths.get(text) ?? 0) + 1 : 0;
+  // Native text layout callbacks can arrive separately or report zero. A
+  // missing label must not erase a known container width or cost zero space.
+  const nameWidth = (text: string) =>
+    text
+      ? qualifierGap +
+        Math.ceil(widths.get(text) || [...text].length * size) +
+        1
+      : 0;
+  const minimum = Math.max(
+    0,
+    ...candidates.map((names) => Math.min(...names.map(nameWidth))),
+  );
+  const room =
+    available > 0 ? Math.floor(available) - iconGap - iconSize : Infinity;
+  const paired = (row: Line) =>
+    row.values.length === 2 &&
+    row.values[0].label === "5h" &&
+    row.values[1].label === "1w";
 
-  // Keep the shared column wide enough for every account. If even the
-  // narrowest names cannot keep both periods together, let Yoga wrap them.
-  const budget = Math.max(
-    Math.floor(available) - readings - iconGap - iconSize,
-    ...candidates.map((names) => Math.min(...names.map(width))),
+  // Try each presentation with the narrowest shared name column. Once it
+  // fits, spend any spare space on longer names before growing the tracks.
+  function plan(
+    meter: number,
+    mode: "labels" | "compact" | "wrapped" = "labels",
+  ) {
+    const wrapped = mode === "wrapped";
+    const cells = rows.map((row) =>
+      row.values.map((value) => {
+        const label = mode === "compact" && paired(row) ? "" : value.label;
+        const measured = widths.get(readingText(value));
+        const percentage =
+          !meter && measured && !value.amount
+            ? Math.ceil(measured) + 1
+            : Math.ceil(slots.percentage);
+        const basis = Math.ceil(
+          percentage +
+            (meter ? meter + meterGap : 0) +
+            (label ? periodWidth + meterGap : 0),
+        );
+        return { label, percentage, basis };
+      }),
+    );
+    const needed = Math.max(
+      0,
+      ...cells.map((line) =>
+        wrapped
+          ? Math.max(...line.map((cell) => cell.basis))
+          : line.reduce((sum, cell) => sum + cell.basis, 0) +
+            (line.length - 1) * valueGap,
+      ),
+    );
+    return { cells, meter, wrapped, needed };
+  }
+  let result = plan(minMeter);
+  if (result.needed + minimum > room) result = plan(minMeter / 2);
+  if (result.needed + minimum > room) result = plan(0);
+  if (result.needed + minimum > room) result = plan(0, "compact");
+  // Show periods again when stacked, and align the identity to the first.
+  if (result.needed + minimum > room) result = plan(0, "wrapped");
+
+  const budget = Math.max(room - result.needed, minimum);
+  const texts = candidates.map(
+    (names) => names.find((name) => nameWidth(name) <= budget) ?? names[0],
   );
-  const texts = candidates.map((names) =>
-    names.find((name) => width(name) <= budget) ?? names[0],
+  const identity = iconSize + Math.max(0, ...texts.map(nameWidth));
+  // A numeric basis at both levels prevents native Yoga from stretching
+  // each reading to the entire sidebar before distributing free space.
+  const flex = {
+    flexGrow: 1,
+    flexShrink: 0,
+    maxWidth: "100%",
+  } as const;
+  const groupBasis = result.cells.map((line) =>
+    Math.max(0, ...line.map((cell) => cell.basis)),
   );
-  const identity = iconSize + Math.max(0, ...texts.map(width));
-  return { ...slots, identity, texts };
+  return { ...result, period: periodWidth, flex, groupBasis, identity, texts };
 }

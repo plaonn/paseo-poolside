@@ -135,13 +135,13 @@ export function SummaryBar({
         </Measured>
       ) : (
         <Measured size={size} colors={c} labels={rowLabels(rows)}>
-          {(widths, available, measured) => (
+          {(widths, available) => (
             <Rows
               rows={rows}
               size={size}
               colors={c}
               widths={widths}
-              available={measured ? available : 0}
+              available={available}
             />
           )}
         </Measured>
@@ -384,7 +384,7 @@ function Rows({
           style={{
             opacity: row.retained ? 0.65 : 1,
             flexDirection: "row",
-            alignItems: "center",
+            alignItems: slots.wrapped || !available ? "flex-start" : "center",
             flexWrap: "wrap",
             columnGap: iconGap,
             rowGap: 2,
@@ -407,49 +407,56 @@ function Rows({
             style={{
               flexDirection: "row",
               ...slots.flex,
+              flexBasis: slots.groupBasis[i],
               flexWrap: "wrap",
-              gap: valueGap,
+              columnGap: valueGap,
+              rowGap: 2,
             }}
           >
-            {row.values.map((v, j) => (
-              <View
-                key={j}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "flex-end",
-                  ...slots.flex,
-                  gap: meterGap,
-                }}
-              >
-                {v.pct !== null ? (
-                  <Meter pct={v.pct} color={c.foreground} />
-                ) : !v.amount ? (
-                  <View style={{ flex: 1 }} />
-                ) : null}
-                <Text
+            {row.values.map((v, j) => {
+              const cell = slots.cells[i][j];
+              return (
+                <View
+                  key={j}
                   style={{
-                    ...text,
-                    minWidth: v.amount ? undefined : slots.percentage,
-                    maxWidth: v.amount ? "100%" : undefined,
-                    textAlign: "right",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "flex-end",
+                    ...slots.flex,
+                    flexBasis: slots.wrapped ? "100%" : cell.basis,
+                    gap: meterGap,
                   }}
                 >
-                  {readingText(v)}
-                </Text>
-                {!!v.label && (
+                  {slots.meter > 0 &&
+                    (v.pct !== null ? (
+                      <Meter pct={v.pct} color={c.foreground} />
+                    ) : !v.amount ? (
+                      <View style={{ flex: 1 }} />
+                    ) : null)}
                   <Text
                     style={{
                       ...text,
-                      minWidth: slots.period,
-                      color: c.foregroundMuted,
+                      minWidth: v.amount ? undefined : cell.percentage,
+                      maxWidth: v.amount ? "100%" : undefined,
+                      textAlign: "right",
                     }}
                   >
-                    {v.label}
+                    {readingText(v)}
                   </Text>
-                )}
-              </View>
-            ))}
+                  {!!cell.label && (
+                    <Text
+                      style={{
+                        ...text,
+                        minWidth: slots.period,
+                        color: c.foregroundMuted,
+                      }}
+                    >
+                      {cell.label}
+                    </Text>
+                  )}
+                </View>
+              );
+            })}
           </View>
         </View>
       ))}
