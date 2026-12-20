@@ -1,3 +1,5 @@
+<img src="assets/icon.png" alt="Poolside logo: a swimming pool with three lanes filled to different levels" width="96">
+
 # Poolside
 
 Poolside is a usage panel for Paseo. It shows remaining allowances, reset countdowns and a measured weekly scale for matching five-hour windows. It runs on the selected host without a separate dashboard service.
