@@ -1,0 +1,86 @@
+name: Paseo Release Submission Draft
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing published stable release tag to dry-run verify (e.g. v1.0.2)"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: paseo-release-submission-${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-submission-draft:
+    name: Verify stable release and prepare submission draft
+    if: >-
+      github.repository == 'plaonn/paseo-poolside' &&
+      (
+        (github.event_name == 'release' &&
+         github.event.action == 'published' &&
+         !github.event.release.draft &&
+         !github.event.release.prerelease) ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted workflow repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Resolve and pre-verify published stable release
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
+        run: node scripts/paseo-submission.ts resolve
+
+      - name: Checkout exact resolved release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release-checkout
+          ref: ${{ steps.resolve.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Record checked-out release HEAD SHA
+        id: checkout_head
+        working-directory: release-checkout
+        run: |
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "head_sha=${HEAD_SHA}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install dependencies for release verification
+        working-directory: release-checkout
+        run: npm ci
+
+      - name: Run release typecheck
+        working-directory: release-checkout
+        run: npm run typecheck
+
+      - name: Run release test suite
+        working-directory: release-checkout
+        run: npm test
+
+      - name: Re-verify tag stability and inspect upstream getpaseo/plugins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
+          EXPECTED_COMMIT_SHA: ${{ steps.resolve.outputs.commit_sha }}
+          RELEASE_CHECKOUT_DIR: release-checkout
+          RELEASE_CHECKOUT_HEAD_SHA: ${{ steps.checkout_head.outputs.head_sha }}
+        run: node scripts/paseo-submission.ts prepare
