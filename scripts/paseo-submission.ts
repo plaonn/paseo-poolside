@@ -73,7 +73,7 @@ export type UpdatePrStatus =
   | "blocked_missing_upstream_record"
   | "blocked_upstream_record_changed"
   | "blocked_stale_release"
-  | "blocked_upstream_moved"
+  | "blocked_fork_sync_rejected"
   | "blocked_branch_exists"
   | "blocked_commit_unverified"
   | "unknown_upstream"
@@ -103,7 +103,7 @@ export type FetchLike = (
 export type WriteFetchLike = (
   url: string,
   init: {
-    method: "GET" | "POST" | "PUT";
+    method: "GET" | "POST" | "PUT" | "PATCH";
     headers: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
@@ -950,12 +950,15 @@ export class GitHubPrWriteClient {
   private readonly timeoutMs: number;
   private readonly allowedPostPaths: ReadonlySet<string>;
   private readonly allowedPutPaths: ReadonlySet<string>;
+  private readonly forkMainPatch?: { path: string; sha: string };
 
   constructor(options: {
     token: string;
     forkRepo: string;
     upstreamRepo: string;
     recordPath: string;
+    /** Verified upstream main SHA; the only value fork main may be moved to. */
+    verifiedBaseSha?: string;
     apiBase?: string;
     fetchImpl?: WriteFetchLike;
     timeoutMs?: number;
@@ -983,8 +986,18 @@ export class GitHubPrWriteClient {
       options.fetchImpl ??
       ((url, init) => fetch(url, init) as Promise<FetchResponseLike>);
     this.timeoutMs = options.timeoutMs ?? 15_000;
+    if (options.verifiedBaseSha !== undefined) {
+      const shaCheck = validateCommitSha(options.verifiedBaseSha);
+      if (!shaCheck.ok) throw new Error(shaCheck.reason);
+      // Only the dedicated fork can ever have a branch updated, whatever was configured.
+      if (forkCheck.full === DEFAULT_FORK_REPO && forkCheck.full !== upstreamCheck.full) {
+        this.forkMainPatch = {
+          path: `/repos/${DEFAULT_FORK_REPO}/git/refs/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}`,
+          sha: shaCheck.sha,
+        };
+      }
+    }
     this.allowedPostPaths = new Set([
-      `/repos/${forkCheck.full}/merge-upstream`,
       `/repos/${forkCheck.full}/git/refs`,
       `/repos/${upstreamCheck.full}/pulls`,
     ]);
@@ -1002,11 +1015,11 @@ export class GitHubPrWriteClient {
   }
 
   async requestJson<T>(
-    method: "GET" | "POST" | "PUT",
+    method: "GET" | "POST" | "PUT" | "PATCH",
     pathOrUrl: string,
     body?: Record<string, unknown>,
   ): Promise<HttpJsonResult<T> | WriteHttpErrorResult> {
-    if (method !== "GET" && method !== "POST" && method !== "PUT") {
+    if (method !== "GET" && method !== "POST" && method !== "PUT" && method !== "PATCH") {
       return {
         ok: false,
         status: 0,
@@ -1061,6 +1074,25 @@ export class GitHubPrWriteClient {
           ambiguous: false,
         };
       }
+    } else if (method === "PATCH") {
+      const patch = this.forkMainPatch;
+      if (
+        !patch ||
+        targetUrl.search ||
+        targetUrl.pathname !== patch.path ||
+        !body ||
+        Object.keys(body).sort().join(",") !== "force,sha" ||
+        body.sha !== patch.sha ||
+        body.force !== false
+      ) {
+        return {
+          ok: false,
+          status: 0,
+          kind: "disallowed_write",
+          reason: `Refused PATCH to ${targetUrl.pathname}; only a non-force update of the dedicated fork main to the verified SHA is allowed.`,
+          ambiguous: false,
+        };
+      }
     }
 
     const headers: Record<string, string> = {
@@ -1072,7 +1104,10 @@ export class GitHubPrWriteClient {
     let serializedBody: string | undefined;
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
-      serializedBody = JSON.stringify(body);
+      // A PATCH sends the validated values themselves, never the caller's object.
+      serializedBody = JSON.stringify(
+        method === "PATCH" ? { sha: this.forkMainPatch?.sha, force: false } : body,
+      );
     }
 
     const controller = new AbortController();
@@ -1171,6 +1206,13 @@ export class GitHubPrWriteClient {
     body: Record<string, unknown>,
   ): Promise<HttpJsonResult<T> | WriteHttpErrorResult> {
     return this.requestJson<T>("PUT", path, body);
+  }
+
+  patchJson<T>(
+    path: string,
+    body: Record<string, unknown>,
+  ): Promise<HttpJsonResult<T> | WriteHttpErrorResult> {
+    return this.requestJson<T>("PATCH", path, body);
   }
 
   async getPaginatedArray<T>(
@@ -3169,6 +3211,7 @@ export async function openUpstreamUpdatePr(options: {
     forkRepo: forkCheck.full,
     upstreamRepo: upstreamCheck.full,
     recordPath,
+    verifiedBaseSha: upstreamBaseSha,
     apiBase: options.apiBase,
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs,
@@ -3268,9 +3311,10 @@ export async function openUpstreamUpdatePr(options: {
     });
   }
 
-  // 10. Fork main must equal the verified base, or be purely behind it before merge-upstream.
+  // 10. Fork main must equal the verified base, or be purely behind it before a fast-forward.
   const forkFailure = (status: UpdatePrStatus, reason: string) =>
     finish({ ...recordContext, status, exitCode: 1, reason });
+  const manualSync = `Nothing else was written. If ${upstreamBaseSha} is not available in ${forkCheck.full}, sync its ${DEFAULT_UPSTREAM_BASE_BRANCH} by hand without discarding commits, then re-run.`;
   const readForkMain = async () => {
     const res = await writeClient.getJson<unknown>(
       `/repos/${forkCheck.full}/git/ref/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}`,
@@ -3279,6 +3323,7 @@ export async function openUpstreamUpdatePr(options: {
     const ref = extractExactRefFromLookup(res.data, `refs/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}`);
     if ("error" in ref) return { error: ref.error };
     if (!ref.found) return { error: `missing refs/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}` };
+    if (ref.objectType !== "commit") return { error: "fork main does not point at a commit" };
     return { sha: ref.sha };
   };
   const forkMain = await readForkMain();
@@ -3298,7 +3343,7 @@ export async function openUpstreamUpdatePr(options: {
     if (!compareRes.ok) {
       return forkFailure(
         "unknown_fork_state",
-        `Unable to prove ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} is behind upstream: ${compareRes.reason}`,
+        `Unable to prove ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} is behind upstream: ${compareRes.reason}. ${manualSync}`,
       );
     }
     const compare = compareRes.data;
@@ -3317,30 +3362,48 @@ export async function openUpstreamUpdatePr(options: {
       );
     }
 
+    // Non-force ref update: GitHub applies it only as a fast-forward, so a fork main that
+    // moved after the compare cannot lose commits or gain a merge commit. No other sync path.
     beginWrite();
-    const syncRes = await writeClient.postJson<{ merge_type?: unknown }>(
-      `/repos/${forkCheck.full}/merge-upstream`,
-      { branch: DEFAULT_UPSTREAM_BASE_BRANCH },
+    const syncRes = await writeClient.patchJson<unknown>(
+      `/repos/${forkCheck.full}/git/refs/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}`,
+      { sha: upstreamBaseSha, force: false },
     );
     if (!syncRes.ok) {
+      if (syncRes.ambiguous) {
+        return forkFailure(
+          "ambiguous_write_state",
+          `Fast-forward of ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} ended ambiguously: ${syncRes.reason}. No retry, branch or PR.`,
+        );
+      }
       return forkFailure(
-        syncRes.status === 409 ? "blocked_fork_diverged" : "ambiguous_write_state",
-        syncRes.status === 409
-          ? `Fork ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} has diverged from ${upstreamCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} (HTTP 409); refusing to force-sync.`
-          : `Failed to sync ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} with upstream: ${syncRes.reason}`,
+        syncRes.status === 401 || syncRes.status === 403
+          ? "blocked_token_permissions"
+          : "blocked_fork_sync_rejected",
+        `GitHub rejected the non-force update of ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH}: ${syncRes.reason}. ${manualSync}`,
+      );
+    }
+    const patched = extractExactRefFromLookup(
+      syncRes.data,
+      `refs/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}`,
+    );
+    if (
+      Array.isArray(syncRes.data) ||
+      "error" in patched ||
+      !patched.found ||
+      patched.objectType !== "commit" ||
+      patched.sha !== upstreamBaseSha
+    ) {
+      return forkFailure(
+        "ambiguous_write_state",
+        `Fast-forward response did not confirm refs/heads/${DEFAULT_UPSTREAM_BASE_BRANCH} at commit ${upstreamBaseSha}. No branch or PR was created.`,
       );
     }
     const synced = await readForkMain();
-    if (synced.sha === undefined) {
-      return forkFailure(
-        "unknown_fork_state",
-        `Unable to re-read ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} after merge-upstream: ${synced.error}`,
-      );
-    }
     if (synced.sha !== upstreamBaseSha) {
       return forkFailure(
-        "blocked_upstream_moved",
-        `Fork ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} synced to ${synced.sha}, which does not match verified upstream base ${upstreamBaseSha} (upstream moved or diverged); failing closed without retry.`,
+        "ambiguous_write_state",
+        `Readback after fast-forward did not confirm ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} at ${upstreamBaseSha} (${synced.sha ?? synced.error}). No branch or PR was created.`,
       );
     }
   }

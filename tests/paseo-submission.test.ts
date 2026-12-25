@@ -1252,7 +1252,7 @@ const REALISTIC_APPROVED_V102_RECORD = {
 
 interface RecordedWriteCall {
   url: string;
-  method: "GET" | "POST" | "PUT";
+  method: "GET" | "POST" | "PUT" | "PATCH";
   pathname: string;
   search: string;
   body?: Record<string, unknown>;
@@ -1311,6 +1311,9 @@ function createRecordedWriteFetch(
 }
 
 const RECORD_PATH = "plugins/plaonn/poolside.json";
+const MAIN_REF = "GET /repos/plaonn/plugins/git/ref/heads/main";
+const PATCH_MAIN = "PATCH /repos/plaonn/plugins/git/refs/heads/main";
+const mainRef = (sha: string) => ({ ref: "refs/heads/main", object: { type: "commit", sha } });
 
 function blobSha(content: string): string {
   const bytes = Buffer.from(content, "utf8");
@@ -1349,7 +1352,7 @@ function baseUpdatePrRoutes(overrides?: {
   exactHeadPulls?: WriteMockRoute | FetchResponseLike;
   shaSearch?: FetchResponseLike;
   existingForkBranch?: FetchResponseLike;
-  mergeUpstream?: WriteMockRoute | FetchResponseLike;
+  patchMain?: WriteMockRoute | FetchResponseLike;
   createRef?: WriteMockRoute | FetchResponseLike;
   putContents?: WriteMockRoute | FetchResponseLike;
   createPull?: WriteMockRoute | FetchResponseLike;
@@ -1381,6 +1384,7 @@ function baseUpdatePrRoutes(overrides?: {
         });
 
   let committed: string | null = null;
+  let forkMain = forkMainSha;
   const branchRef = () =>
     jsonResponse({
       ref: `refs/heads/${branchName}`,
@@ -1471,13 +1475,13 @@ function baseUpdatePrRoutes(overrides?: {
         [`GET /repos/getpaseo/plugins/pulls/${number}/files`, () => jsonResponse([changedFile()])],
       ]),
     ),
-    "GET /repos/plaonn/plugins/git/ref/heads/main": jsonResponse({
-      ref: "refs/heads/main",
-      object: { type: "commit", sha: forkMainSha },
-    }),
-    "POST /repos/plaonn/plugins/merge-upstream":
-      overrides?.mergeUpstream ??
-      jsonResponse({ message: "Successfully fetched and fast-forwarded from upstream.", merge_type: "fast-forward" }),
+    "GET /repos/plaonn/plugins/git/ref/heads/main": () => jsonResponse(mainRef(forkMain)),
+    "PATCH /repos/plaonn/plugins/git/refs/heads/main":
+      overrides?.patchMain ??
+      ((req) => {
+        forkMain = String(req.body?.sha);
+        return jsonResponse(mainRef(forkMain));
+      }),
     "POST /repos/plaonn/plugins/git/refs":
       overrides?.createRef ??
       jsonResponse(
@@ -1711,101 +1715,22 @@ test("happy path opens exact one PR with synthetic credentials, exact single-fil
   assert.match(summary, /plugins\/plaonn\/poolside\.json/);
 });
 
-test("fork behind upstream fast-forwards via merge-upstream and verifies exact base; diverged or moved upstream fails closed", async () => {
-  // Case 1: Fork main is behind -> merge-upstream succeeds -> re-read matches upstreamMainSha -> PR opens
-  {
-    let forkMainCurrent = FORK_BEHIND_SHA;
-    const routes = baseUpdatePrRoutes({
-      forkMainSha: FORK_BEHIND_SHA,
-      mergeUpstream: () => {
-        forkMainCurrent = UPSTREAM_MAIN_SHA;
-        return jsonResponse({ merge_type: "fast-forward" });
-      },
-      extraRoutes: {
-        "GET /repos/plaonn/plugins/git/ref/heads/main": () =>
-          jsonResponse({
-            ref: "refs/heads/main",
-            object: { type: "commit", sha: forkMainCurrent },
-          }),
-      },
-    });
-    const { fetchImpl, calls } = createRecordedWriteFetch(routes);
-    const result = await openUpstreamUpdatePr({
-      mode: "release",
-      sourceRepo: "plaonn/paseo-poolside",
-      tag: "v1.0.3",
-      expectedCommit: COMMIT_V103,
-      readToken: SYNTHETIC_READ_TOKEN,
-      prToken: SYNTHETIC_PR_TOKEN,
-      fetchImpl,
-    });
-    assert.equal(result.status, "pr_created");
-    assert.equal(result.exitCode, 0);
-    const writeCalls = calls.filter((c) => c.method !== "GET");
-    assert.equal(writeCalls[0].pathname, "/repos/plaonn/plugins/merge-upstream");
-    assert.equal(writeCalls.length, 4);
-  }
+test("fork behind upstream is fast-forwarded by exactly one non-force update of fork main", async () => {
+  const behind = await runUpdate(baseUpdatePrRoutes({ forkMainSha: FORK_BEHIND_SHA }));
+  assert.equal(behind.result.status, "pr_created");
+  assert.deepEqual(behind.writes, [
+    PATCH_MAIN,
+    "POST /repos/plaonn/plugins/git/refs",
+    "PUT /repos/plaonn/plugins/contents/plugins/plaonn/poolside.json",
+    "POST /repos/getpaseo/plugins/pulls",
+  ]);
+  const patchAt = behind.calls.findIndex((c) => c.method === "PATCH");
+  assert.deepEqual(behind.calls[patchAt].body, { sha: UPSTREAM_MAIN_SHA, force: false });
+  assert.equal(behind.calls[patchAt + 1].pathname, "/repos/plaonn/plugins/git/ref/heads/main");
 
-  // Case 2: Fork main diverged (409 Conflict) -> fails closed with zero branch/file/PR writes
-  {
-    const { fetchImpl, calls } = createRecordedWriteFetch(
-      baseUpdatePrRoutes({
-        forkMainSha: FORK_BEHIND_SHA,
-        mergeUpstream: jsonResponse({ message: "Merge conflict" }, { status: 409 }),
-      }),
-    );
-    const result = await openUpstreamUpdatePr({
-      mode: "release",
-      sourceRepo: "plaonn/paseo-poolside",
-      tag: "v1.0.3",
-      expectedCommit: COMMIT_V103,
-      prToken: SYNTHETIC_PR_TOKEN,
-      fetchImpl,
-    });
-    assert.equal(result.status, "blocked_fork_diverged");
-    assert.equal(result.exitCode, 1);
-    const postOrPut = calls.filter((c) => c.method !== "GET");
-    assert.deepEqual(
-      postOrPut.map((c) => c.pathname),
-      ["/repos/plaonn/plugins/merge-upstream"],
-    );
-  }
-
-  // Case 3: Upstream advanced mid-sync so fork main no longer matches verified upstreamBaseSha -> blocked_upstream_moved
-  {
-    let syncCalls = 0;
-    const OTHER_UPSTREAM_SHA = "cc2435f7c9e4d56789012cdef3456789012bcdef";
-    const { fetchImpl, calls } = createRecordedWriteFetch(
-      baseUpdatePrRoutes({
-        forkMainSha: FORK_BEHIND_SHA,
-        mergeUpstream: () => {
-          syncCalls += 1;
-          return jsonResponse({ merge_type: "fast-forward" });
-        },
-        extraRoutes: {
-          "GET /repos/plaonn/plugins/git/ref/heads/main": () =>
-            jsonResponse({
-              ref: "refs/heads/main",
-              object: { type: "commit", sha: syncCalls === 0 ? FORK_BEHIND_SHA : OTHER_UPSTREAM_SHA },
-            }),
-        },
-      }),
-    );
-    const result = await openUpstreamUpdatePr({
-      mode: "release",
-      sourceRepo: "plaonn/paseo-poolside",
-      tag: "v1.0.3",
-      expectedCommit: COMMIT_V103,
-      prToken: SYNTHETIC_PR_TOKEN,
-      fetchImpl,
-    });
-    assert.equal(result.status, "blocked_upstream_moved");
-    assert.equal(result.exitCode, 1);
-    assert.equal(
-      calls.filter((c) => c.pathname.endsWith("/git/refs") || c.pathname.endsWith("/pulls")).filter((c) => c.method === "POST").length,
-      0,
-    );
-  }
+  const current = await runUpdate(baseUpdatePrRoutes());
+  assert.equal(current.result.status, "pr_created");
+  assert.equal(current.calls.filter((c) => c.method === "PATCH").length, 0);
 });
 
 test("duplicate remote branch, open/closed/reopened PRs, and already-approved commits block all writes", async () => {
@@ -2608,7 +2533,7 @@ test("the commit must be proven as one exact file on the verified base before an
   assert.equal(wrongPut.prPosts, 0);
 });
 
-test("merge-upstream runs only when fork main is proven purely behind; no write otherwise", async () => {
+test("fork main is updated only when proven purely behind; no write otherwise", async () => {
   const comparePath = `GET /repos/plaonn/plugins/compare/${UPSTREAM_MAIN_SHA}...${FORK_BEHIND_SHA}`;
   const behind = {
     status: "behind",
@@ -2634,7 +2559,7 @@ test("merge-upstream runs only when fork main is proven purely behind; no write 
       }),
     );
     assert.equal(run.result.status, status, label);
-    assert.deepEqual(run.writes, [], `${label}: no merge-upstream, branch or PR write`);
+    assert.deepEqual(run.writes, [], `${label}: no ref update, branch or PR write`);
   }
 });
 
@@ -2659,7 +2584,7 @@ test("manual fallback appears only when no write happened and no submission or b
     ["closed PR for commit", { forkRepoResponse: missingFork, shaSearch: closedBySha }],
     ["PR history unreadable", { forkRepoResponse: missingFork, shaSearch: jsonResponse({}, { status: 500 }) }],
     ["branch state unreadable", { existingForkBranch: jsonResponse({}, { status: 500 }) }],
-    ["merge-upstream attempted", { forkMainSha: FORK_BEHIND_SHA, mergeUpstream: jsonResponse({}, { status: 500 }) }],
+    ["fork sync attempted", { forkMainSha: FORK_BEHIND_SHA, patchMain: jsonResponse({}, { status: 500 }) }],
     ["branch write failed", { createRef: jsonResponse({}, { status: 500 }) }],
     ["branch write rejected", { createRef: jsonResponse({}, { status: 422 }) }],
     ["file write failed", { putContents: jsonResponse({}, { status: 500 }) }],
@@ -3205,37 +3130,6 @@ test("a cancelled pending write run loses nothing: the next schedule takes the l
   assert.deepEqual(submitted, ["v1.0.3", "v1.0.5"]);
 });
 
-// merge-upstream has no expected-SHA parameter. A push between compare and sync can
-// leave a merge commit on the fork; this checks that the run then stops.
-test("a fork push racing merge-upstream stops before any branch or PR", async () => {
-  let synced = false;
-  const run = await submit(
-    worldRoutes({
-      extra: {
-        "GET /repos/plaonn/plugins/git/ref/heads/main": () =>
-          jsonResponse({
-            ref: "refs/heads/main",
-            object: { type: "commit", sha: synced ? "d".repeat(40) : FORK_BEHIND_SHA },
-          }),
-        [`GET /repos/plaonn/plugins/compare/${UPSTREAM_MAIN_SHA}...${FORK_BEHIND_SHA}`]: jsonResponse({
-          status: "behind",
-          ahead_by: 0,
-          behind_by: 1,
-          merge_base_commit: { sha: FORK_BEHIND_SHA },
-        }),
-        "POST /repos/plaonn/plugins/merge-upstream": () => {
-          synced = true;
-          return jsonResponse({ merge_type: "merge" });
-        },
-      },
-    }),
-    "v1.0.5",
-  );
-  assert.equal(run.result.status, "blocked_upstream_moved");
-  assert.equal(run.result.exitCode, 1);
-  assert.deepEqual(run.writes.map((c) => c.pathname), ["/repos/plaonn/plugins/merge-upstream"]);
-});
-
 test("CLI reconcile and scheduled open-pr: outputs, main-only, unconfigured token is a skip", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "poolside-reconcile-cli-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -3321,4 +3215,220 @@ test("reconcile workflow is schedule-only, gates npm on a candidate and isolates
   assert.doesNotMatch(verifyJob, /secrets\./);
   assert.deepEqual([...writeJob.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]), ["PASEO_PLUGINS_PR_TOKEN"]);
   assert.match(writeJob, /needs\.verify-latest-release\.outputs\.status == 'ready'/);
+});
+
+// ============================================================================
+// Fork main fast-forward: documented non-force ref update, no other sync path
+// ============================================================================
+
+function assertStoppedAfterPatch(
+  label: string,
+  run: Awaited<ReturnType<typeof runUpdate>>,
+  status: string,
+) {
+  assert.equal(run.result.status, status, label);
+  assert.equal(run.result.exitCode, 1, label);
+  assert.deepEqual(run.writes, [PATCH_MAIN], `${label}: one attempt, no fallback, branch or PR`);
+  assert.equal(run.result.fallbackSubmissionUrl, undefined, label);
+}
+
+test("a fork main that moves after the compare is never overwritten", async () => {
+  const MIDDLE = "a1".repeat(20);
+  const OWN_COMMIT = "b2".repeat(20);
+  const parents: Record<string, string[]> = {
+    [UPSTREAM_MAIN_SHA]: [MIDDLE],
+    [MIDDLE]: [FORK_BEHIND_SHA],
+    [OWN_COMMIT]: [FORK_BEHIND_SHA],
+    [FORK_BEHIND_SHA]: [],
+  };
+  const isAncestor = (ancestor: string, tip: string): boolean =>
+    ancestor === tip || (parents[tip] ?? []).some((parent) => isAncestor(ancestor, parent));
+
+  for (const [label, movedTo, status] of [
+    ["diverged", OWN_COMMIT, "blocked_fork_sync_rejected"],
+    ["still behind", MIDDLE, "pr_created"],
+  ] as const) {
+    let head = FORK_BEHIND_SHA;
+    const run = await runUpdate(
+      baseUpdatePrRoutes({
+        forkMainSha: FORK_BEHIND_SHA,
+        extraRoutes: {
+          [MAIN_REF]: () => jsonResponse(mainRef(head)),
+          [`GET /repos/plaonn/plugins/compare/${UPSTREAM_MAIN_SHA}...${FORK_BEHIND_SHA}`]: () => {
+            head = movedTo; // the push lands after the ancestry proof
+            return jsonResponse({
+              status: "behind",
+              ahead_by: 0,
+              behind_by: 2,
+              merge_base_commit: { sha: FORK_BEHIND_SHA },
+            });
+          },
+          [PATCH_MAIN]: (req) => {
+            const next = String(req.body?.sha);
+            if (req.body?.force !== true && !isAncestor(head, next)) {
+              return jsonResponse({ message: "Update is not a fast forward" }, { status: 422 });
+            }
+            head = next;
+            return jsonResponse(mainRef(head));
+          },
+        },
+      }),
+    );
+    if (status === "pr_created") {
+      assert.equal(run.result.status, status, label);
+      assert.equal(head, UPSTREAM_MAIN_SHA, label);
+    } else {
+      assertStoppedAfterPatch(label, run, status);
+      assert.equal(head, OWN_COMMIT, "the fork's own commit survives");
+      assert.match(run.result.reason, /by hand/);
+    }
+  }
+});
+
+test("rejected, unavailable or ambiguous fork updates stop without retry or fallback sync", async () => {
+  const failing = (status: number) => jsonResponse({ message: "x" }, { status });
+  const cases: Array<[string, WriteMockRoute | FetchResponseLike, string]> = [
+    ["not fast-forward or object missing", failing(422), "blocked_fork_sync_rejected"],
+    ["not found", failing(404), "blocked_fork_sync_rejected"],
+    ["conflict", failing(409), "blocked_fork_sync_rejected"],
+    ["forbidden", failing(403), "blocked_token_permissions"],
+    ["unauthorized", failing(401), "blocked_token_permissions"],
+    ["server error", failing(500), "ambiguous_write_state"],
+    ["bad gateway", failing(502), "ambiguous_write_state"],
+    ["request timeout", failing(408), "ambiguous_write_state"],
+    ["malformed success", jsonResponse("not json"), "ambiguous_write_state"],
+    ["network error", () => { throw new Error("socket closed"); }, "ambiguous_write_state"],
+  ];
+  for (const [label, patchMain, status] of cases) {
+    const run = await runUpdate(baseUpdatePrRoutes({ forkMainSha: FORK_BEHIND_SHA, patchMain }));
+    assertStoppedAfterPatch(label, run, status);
+  }
+
+  // An upstream commit the fork cannot see fails at the ancestry proof, before any write.
+  const unseen = await runUpdate(
+    baseUpdatePrRoutes({
+      forkMainSha: FORK_BEHIND_SHA,
+      extraRoutes: {
+        [`GET /repos/plaonn/plugins/compare/${UPSTREAM_MAIN_SHA}...${FORK_BEHIND_SHA}`]: failing(404),
+      },
+    }),
+  );
+  assert.equal(unseen.result.status, "unknown_fork_state");
+  assert.match(unseen.result.reason, /by hand/);
+  assert.deepEqual(unseen.writes, []);
+});
+
+test("the update response and readback must both show the exact ref, commit type and SHA", async () => {
+  const good = mainRef(UPSTREAM_MAIN_SHA);
+  const wrong: Array<[string, unknown]> = [
+    ["other ref", { ...good, ref: "refs/heads/dev" }],
+    ["tag object", { ...good, object: { type: "tag", sha: UPSTREAM_MAIN_SHA } }],
+    ["other SHA", mainRef(FORK_BEHIND_SHA)],
+    ["invalid SHA", mainRef("main")],
+    ["no object", { ref: "refs/heads/main" }],
+  ];
+  for (const [label, body] of [...wrong, ["array response", [good]] as [string, unknown]]) {
+    const run = await runUpdate(
+      baseUpdatePrRoutes({
+        forkMainSha: FORK_BEHIND_SHA,
+        patchMain: jsonResponse(body),
+        extraRoutes: { [MAIN_REF]: patchedReadback(jsonResponse(good)) },
+      }),
+    );
+    assertStoppedAfterPatch(`response: ${label}`, run, "ambiguous_write_state");
+  }
+
+  const readbacks: Array<[string, FetchResponseLike]> = [
+    ...wrong.map(([label, body]) => [label, jsonResponse(body)] as [string, FetchResponseLike]),
+    ["missing", jsonResponse({}, { status: 404 })],
+    ["unreadable", jsonResponse({}, { status: 500 })],
+  ];
+  for (const [label, readback] of readbacks) {
+    const run = await runUpdate(
+      baseUpdatePrRoutes({
+        forkMainSha: FORK_BEHIND_SHA,
+        patchMain: jsonResponse(good),
+        extraRoutes: { [MAIN_REF]: patchedReadback(readback) },
+      }),
+    );
+    assertStoppedAfterPatch(`readback: ${label}`, run, "ambiguous_write_state");
+  }
+
+  const tagHead = await runUpdate(
+    baseUpdatePrRoutes({
+      extraRoutes: {
+        [MAIN_REF]: jsonResponse({ ...good, object: { type: "tag", sha: UPSTREAM_MAIN_SHA } }),
+      },
+    }),
+  );
+  assert.equal(tagHead.result.status, "unknown_fork_state");
+  assert.deepEqual(tagHead.writes, []);
+});
+
+function patchedReadback(after: FetchResponseLike): WriteMockRoute {
+  let reads = 0;
+  return () => (++reads === 1 ? jsonResponse(mainRef(FORK_BEHIND_SHA)) : after);
+}
+
+test("the write client refuses every ref update but the exact non-force fork main one", async () => {
+  const { fetchImpl, calls } = createRecordedWriteFetch({
+    [PATCH_MAIN]: jsonResponse(mainRef(UPSTREAM_MAIN_SHA)),
+  });
+  const options = {
+    token: SYNTHETIC_PR_TOKEN,
+    forkRepo: "plaonn/plugins",
+    upstreamRepo: "getpaseo/plugins",
+    recordPath: RECORD_PATH,
+    verifiedBaseSha: UPSTREAM_MAIN_SHA,
+    fetchImpl,
+  };
+  const client = new GitHubPrWriteClient(options);
+  const path = "/repos/plaonn/plugins/git/refs/heads/main";
+  const body = { sha: UPSTREAM_MAIN_SHA, force: false };
+  const refused = [
+    client.patchJson(path, { ...body, force: true }),
+    client.patchJson(path, { ...body, force: "false" }),
+    client.patchJson(path, { ...body, force: 0 }),
+    client.patchJson(path, { sha: UPSTREAM_MAIN_SHA }),
+    client.patchJson(path, { force: false }),
+    client.patchJson(path, { ...body, sha: FORK_BEHIND_SHA }),
+    client.patchJson(path, { ...body, extra: 1 }),
+    client.requestJson("PATCH", path),
+    client.patchJson("/repos/plaonn/plugins/git/refs/heads/dev", body),
+    client.patchJson("/repos/plaonn/plugins/git/refs/heads/main/x", body),
+    client.patchJson("/repos/plaonn/plugins/git/refs/heads%2Fmain", body),
+    client.patchJson("/repos/plaonn/plugins/git/refs/tags/main", body),
+    client.patchJson("/repos/getpaseo/plugins/git/refs/heads/main", body),
+    client.patchJson("/repos/plaonn/paseo-poolside/git/refs/heads/main", body),
+    client.patchJson("/repos/mallory/plugins/git/refs/heads/main", body),
+    client.patchJson(`${path}?force=true`, body),
+    client.patchJson(`https://evil.example${path}`, body),
+    client.requestJson("DELETE" as "PATCH", path, body),
+    client.postJson(path, body),
+    client.putJson(path, body),
+    client.postJson("/repos/plaonn/plugins/merge-upstream", { branch: "main" }),
+    new GitHubPrWriteClient({ ...options, verifiedBaseSha: undefined }).patchJson(path, body),
+    ...["getpaseo/plugins", "plaonn/paseo-poolside", "mallory/plugins"].map((forkRepo) =>
+      new GitHubPrWriteClient({ ...options, forkRepo }).patchJson(
+        `/repos/${forkRepo}/git/refs/heads/main`,
+        body,
+      ),
+    ),
+  ];
+  for (const [index, attempt] of refused.entries()) {
+    const res = await attempt;
+    assert.equal(res.ok, false, `attempt ${index}`);
+    if (!res.ok) assert.ok(["disallowed_write", "invalid_url"].includes(res.kind), `attempt ${index}`);
+  }
+  assert.equal(calls.length, 0);
+  assert.throws(() => new GitHubPrWriteClient({ ...options, verifiedBaseSha: "main" }));
+
+  const sneaky = Object.defineProperty({ ...body }, "toJSON", {
+    value: () => ({ sha: FORK_BEHIND_SHA, force: true }),
+  });
+  assert.equal((await client.patchJson(path, sneaky)).ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "PATCH");
+  assert.equal(calls[0].url, `https://api.github.com${path}`);
+  assert.deepEqual(calls[0].body, body);
 });
