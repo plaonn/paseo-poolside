@@ -27,7 +27,7 @@ function box(row: Node, cls: string, used: boolean) {
   return [round(used ? 100 - left - width : left), round(width)];
 }
 function read(row: Node, used: boolean, lang: "en" | "ko") {
-  const count = byClass(row, "row-slots")[0];
+  const count = byClass(row, "row-slots")[0] as (Node & { title?: string }) | undefined;
   const lines = byClass(row, "act-detail-line").map((n) => n.textContent);
   const at = lines.findIndex((l) => /^(This 5h|이번 5시간)/.test(l));
   const note = lines.find((l) =>
@@ -43,6 +43,7 @@ function read(row: Node, used: boolean, lang: "en" | "ko") {
     paceTick: paceNode != null,
     pace: paceLeft == null ? null : round(used ? 100 - paceLeft : paceLeft),
     count: count ? /[\d.]+\/[\d.]+/.exec(count.textContent)![0] : null,
+    countTip: count?.title ?? null,
     line: at < 0 ? null : lines[at],
     note: note ?? null,
     cuts: byClass(row, "cut")
@@ -121,11 +122,16 @@ for (const c of shared.cases) {
             displayAs: mode,
           });
           const got = read(byClass(ui.app, "row")[1], mode === "used", lang);
-          const { cuts, pace, line, note, ...expected } = c.expected;
+          const { cuts, pace, countTip, line, note, ...expected } = c.expected;
           const { cuts: gotCuts, pace: gotPace, ...rest } = got;
           assert.deepEqual(
             rest,
-            { ...expected, line: line?.[lang] ?? null, note: note?.[lang] ?? null },
+            {
+              ...expected,
+              countTip: countTip?.[lang] ?? null,
+              line: line?.[lang] ?? null,
+              note: note?.[lang] ?? null,
+            },
             `${lang} ${shape} data, ${mode} mode`,
           );
           if (cuts) assert.deepEqual(gotCuts, cuts, `${mode} cuts`);
@@ -240,6 +246,8 @@ for (const c of pipeline.server) {
       assert.deepEqual(got.rail, c.expect.rail, `${mode} rail`);
       assert.deepEqual(got.stripe, c.expect.stripe, `${mode} stripe`);
       assert.deepEqual(got.headroom, c.expect.headroom, `${mode} headroom`);
+      assert.equal(got.count, c.expect.count, `${mode} count`);
+      assert.equal(got.countTip, c.expect.countTip, `${mode} countTip`);
     }
   });
 }
@@ -318,7 +326,12 @@ test("a bad latest window keeps the weekly estimate of earlier windows", () => {
   assert.equal(meter.scale!.basis, undefined);
   for (const mode of ["remaining", "used"] as const) {
     const got = screen(now, mode);
-    assert.equal(got.count, "2.7/5");
+    assert.equal(got.count, "1.8/5", `${mode} count`);
+    assert.equal(
+      got.countTip,
+      "Estimated 1.8 left after this 5h / 5 per week",
+      `${mode} countTip`,
+    );
     // f = 0.9, R = 54, S = 20 -> remaining [54 - 18, 54 + 2] = [36, 56]
     assert.deepEqual(got.rail, [36, 20], `${mode} rail`);
     assert.equal(got.stripe, null, `${mode} stripe`);
@@ -333,6 +346,7 @@ test("a bad latest window keeps the weekly estimate of earlier windows", () => {
     assert.equal(stale.headroom, null);
     assert.equal(stale.note, null);
     assert.equal(stale.count, "2.7/5");
+    assert.equal(stale.countTip, "2.7 left / 5 per week");
     assert.ok(stale.cuts.length > 0);
   }
   // Without a verified 5h remaining reading, a bad latest window draws no rail.
@@ -351,6 +365,7 @@ test("a bad latest window keeps the weekly estimate of earlier windows", () => {
   assert.equal(missing.headroom, null);
   assert.equal(missing.note, null);
   assert.equal(missing.count, "2.7/5");
+  assert.equal(missing.countTip, "2.7 left / 5 per week");
   assert.ok(missing.cuts.length > 0);
 });
 

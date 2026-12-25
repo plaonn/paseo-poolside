@@ -254,9 +254,11 @@ const T = IS_KO ? {
   slotEstimateOnly: "테두리는 추정 범위이며 측정한 사용량이 아님",
   limitedDetail: (early, range) => "주간 한도로 제한" + (range ? " (실사용 " + range + ")" : "") + (early ? " · 주간 리셋 전까지" : ""),
   rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + "회",
-  rowSlotsTip: (left, total, afterActive) => afterActive
+  rowSlotsTip: (left, total, mode) => mode === "measured"
     ? "이번 5시간 소진 후 " + left + "회 남음 / 주간 총 " + total + "회분"
-    : left + "회 남음 / 주간 총 " + total + "회분",
+    : mode === "estimated"
+      ? "이번 5시간 종료 후 추정 " + left + "회 남음 / 주간 총 " + total + "회분"
+      : left + "회 남음 / 주간 총 " + total + "회분",
   rulerStatus: s => ({
     weak: "주간 눈금 보류 · 변화량 부족 (반올림 오차 범위 내)",
     insufficient: "주간 눈금 보류 · 관측 축적 중",
@@ -312,9 +314,11 @@ const T = IS_KO ? {
   slotEstimateOnly: "The outline is an estimate, not measured use",
   limitedDetail: (early, range) => "Capped by weekly quota" + (early ? " until weekly reset" : "") + (range ? " (" + range + " usable)" : ""),
   rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + " ×5h",
-  rowSlotsTip: (left, total, afterActive) => afterActive
+  rowSlotsTip: (left, total, mode) => mode === "measured"
     ? left + " left after this 5h / " + total + " per week"
-    : left + " left / " + total + " per week",
+    : mode === "estimated"
+      ? "Estimated " + left + " left after this 5h / " + total + " per week"
+      : left + " left / " + total + " per week",
   rulerStatus: s => ({
     weak: "Weekly ruler withheld · change within rounding error",
     insufficient: "Weekly ruler: gathering evidence",
@@ -580,18 +584,25 @@ function fmtRowSlots(a, w, rem, st, tr) {
   const r = weeklyEstimate(a, w, st);
   if (!r || !(r.slotPct > 0)) return null;
   const total = 100 / r.slotPct;
-  const slot = a.canEstimate ? currentSlot(a, r, 100 - rem, st.nowMs) : null;
+  const used = 100 - rem;
+  const range = activeRange(a, r, used, st.nowMs);
   const five = a.canEstimate ? currentFive(a, r, st.nowMs) : null;
   const spent = Boolean(five && five.spent);
-  // Reserve only the active window's unspent estimate. A used-up window has none,
-  // and usage already in the weekly balance is never subtracted again.
-  const reserved = slot && !spent ? Math.max(0, slot.opened + r.slotPct - (100 - rem)) : 0;
-  const afterActive = spent || Boolean(slot);
+  // Reserve only the active window's unspent headroom within [0, 100]. A used-up
+  // window has none, and usage already in the weekly balance is never subtracted again.
+  const reserved = range && !range.spent && (range.measured || range.drawn)
+    ? Math.max(0, Math.min(100, range.end) - used)
+    : 0;
+  const tipMode = spent || (range && range.measured)
+    ? "measured"
+    : range && range.drawn
+      ? "estimated"
+      : "none";
   const remAfter = Math.max(0, rem - reserved);
   const left = remAfter / r.slotPct;
   const prelim = isPreliminary(r);
   const lStr = r1(left), tStr = r1(total);
-  return { text: tr.rowSlots(lStr, tStr, prelim), tip: tr.rowSlotsTip(lStr, tStr, afterActive) };
+  return { text: tr.rowSlots(lStr, tStr, prelim), tip: tr.rowSlotsTip(lStr, tStr, tipMode) };
 }
 
 // Group windows into logical pools (one disclosure per pool) using verified IDs only.
