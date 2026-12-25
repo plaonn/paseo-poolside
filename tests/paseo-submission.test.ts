@@ -7,25 +7,41 @@ import { fileURLToPath, URL as NodeURL } from "node:url";
 import {
   buildSourceUrls,
   buildSubmissionIssueUrl,
+  buildUpdateBranchName,
+  buildUpdatedRegistryRecord,
+  buildUpdatePullRequestBody,
+  compareStableVersions,
+  GitHubPrWriteClient,
   GitHubReadOnlyClient,
+  openUpstreamUpdatePr,
   parseNextLinkUrl,
   preparePaseoSubmission,
+  redactSecrets,
   renderStepSummary,
+  renderUpdatePrStepSummary,
   resolveStableRelease,
   runCli,
   validateCommitSha,
+  validateOAuthScopesHeader,
   validateRepoSlug,
   validateStableTag,
   verifyReleaseCheckout,
   type FetchLike,
   type FetchResponseLike,
+  type WriteFetchLike,
 } from "../scripts/paseo-submission.ts";
 
 const COMMIT_V102 = "1dd73aec7c0ff4f2606c6c06f224e16172592fbc";
 const TAG_OBJ_V102 = "4b02d031542263bb11530dffde560fe03d43f77b";
-const COMMIT_V103 = "2aa84bfd8d1005a3717d7d17a335f27283603acd";
+const COMMIT_V103 = "3aaf431fd738f9c316a31fbe9f52c0f72af69fa4";
 const COMMIT_V103_MOVED = "3bb95cae9e2116b4828e8e28b446038394714bde";
 const TAG_OBJ_V103 = "5c13e142653374cc22641e00ef6710f14e54088c";
+const UPSTREAM_MAIN_SHA = "8d9102c4f6b1a234567890abcdef1234567890ab";
+const FORK_BEHIND_SHA = "7c8091b3e5a09123456789abcdef1234567890aa";
+const RECORD_BLOB_SHA = "9e0213d5a7c2b34567890abcdef1234567890abc";
+const UPDATED_COMMIT_SHA = "af1324e6b8d3c45678901bcdef2345678901abcd";
+const SYNTHETIC_PR_TOKEN = "ghp_synthetic_isolated_test_token_only_0001";
+const SYNTHETIC_READ_TOKEN = "ghs_synthetic_read_only_test_token_0001";
 
 function jsonResponse(
   body: unknown,
@@ -927,13 +943,17 @@ test("release checkout verifier enforces private:true, version match, manifest i
   );
 });
 
-test("workflow YAML enforces strict trigger, fork, permission, secret-scope, pinning, and no-write security", () => {
+test("workflow YAML enforces strict trigger, fork, permission, secret-scope, pinning, and test/secret separation", () => {
   const workflowPath = fileURLToPath(
     new NodeURL("../.github/workflows/paseo-release-submission.yml", import.meta.url),
   );
+  const recoveryWorkflowPath = fileURLToPath(
+    new NodeURL("../.github/workflows/paseo-release-pr-recovery.yml", import.meta.url),
+  );
   const yaml = readFileSync(workflowPath, "utf8");
+  const recoveryYaml = readFileSync(recoveryWorkflowPath, "utf8");
 
-  // 1. Trigger scope: only published release and manual dry-run workflow_dispatch
+  // 1. Main workflow trigger scope: only published release and strictly nonwriting dry-run workflow_dispatch
   assert.match(yaml, /^on:\s*$/m);
   assert.match(yaml, /^\s{2}release:\s*\n\s{4}types:\s*\[published\]/m);
   assert.match(yaml, /^\s{2}workflow_dispatch:/m);
@@ -942,69 +962,120 @@ test("workflow YAML enforces strict trigger, fork, permission, secret-scope, pin
   assert.doesNotMatch(yaml, /^\s{2}issue_comment:/m);
   assert.doesNotMatch(yaml, /^\s{2}schedule:/m);
 
-  // 2. Canonical repo (fork guard) + draft/prerelease guards
-  assert.match(yaml, /github\.repository == 'plaonn\/paseo-poolside'/);
-  assert.match(yaml, /!github\.event\.release\.draft/);
-  assert.match(yaml, /!github\.event\.release\.prerelease/);
+  // Split main workflow into Job 1 (prepare-submission-draft) and Job 2 (open-upstream-update-pr)
+  const job2Marker = "\n  open-upstream-update-pr:";
+  const splitIdx = yaml.indexOf(job2Marker);
+  assert.ok(splitIdx > 0, "Expected separate trusted job open-upstream-update-pr");
+  const job1Yaml = yaml.slice(0, splitIdx);
+  const job2Yaml = yaml.slice(splitIdx);
 
-  // 3. Minimal permissions: top-level {}, job-level contents: read ONLY; zero write permissions
-  assert.match(yaml, /^permissions:\s*\{\s*\}\s*$/m);
-  assert.match(yaml, /^\s{4}permissions:\s*\n\s{6}contents:\s*read\s*$/m);
-  assert.doesNotMatch(yaml, /:\s*write\b/);
-  assert.doesNotMatch(yaml, /write-all/);
+  // 2. Canonical repo (fork guard) + draft/prerelease guards in both jobs
+  assert.match(job1Yaml, /github\.repository == 'plaonn\/paseo-poolside'/);
+  assert.match(job1Yaml, /!github\.event\.release\.draft/);
+  assert.match(job1Yaml, /!github\.event\.release\.prerelease/);
 
-  // 4. Secret scope: zero custom secrets / PATs / GitHub Apps / npm tokens
-  assert.doesNotMatch(yaml, /\$\{\{\s*secrets\./);
-  assert.doesNotMatch(yaml, /NPM_TOKEN|GH_PAT|PLUGINS_BOT_TOKEN|APP_PRIVATE_KEY/i);
+  // Job 2 MUST ONLY run on published non-draft non-prerelease release AND ready verification (never workflow_dispatch!)
+  assert.match(job2Yaml, /needs:\s*\[prepare-submission-draft\]/);
+  assert.match(job2Yaml, /github\.repository == 'plaonn\/paseo-poolside'/);
+  assert.match(job2Yaml, /github\.event_name == 'release'/);
+  assert.match(job2Yaml, /github\.event\.action == 'published'/);
+  assert.match(job2Yaml, /!github\.event\.release\.draft/);
+  assert.match(job2Yaml, /!github\.event\.release\.prerelease/);
+  assert.match(job2Yaml, /needs\.prepare-submission-draft\.outputs\.status == 'ready'/);
+  assert.doesNotMatch(job2Yaml, /workflow_dispatch/);
 
-  // 5. All third-party uses: actions pinned to full 40-char SHAs
-  const usesMatches = [...yaml.matchAll(/^\s*uses:\s*([^\s#]+)/gm)].map((m) => m[1]);
-  assert.ok(usesMatches.length >= 3, "Expected checkout and setup-node action uses");
-  for (const ref of usesMatches) {
-    assert.match(
-      ref,
-      /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}$/,
-      `Action ${ref} must be pinned to a 40-char commit SHA`,
-    );
-  }
+  // 3. Minimal GITHUB_TOKEN permissions: top-level {}, jobs contents: read ONLY; zero write permissions
+  for (const [label, doc] of [
+    ["paseo-release-submission.yml", yaml],
+    ["paseo-release-pr-recovery.yml", recoveryYaml],
+  ] as const) {
+    assert.match(doc, /^permissions:\s*\{\s*\}\s*$/m, `${label}: top-level permissions must be {}`);
+    assert.doesNotMatch(doc, /:\s*write\b/, `${label}: must not grant GITHUB_TOKEN write permissions`);
+    assert.doesNotMatch(doc, /write-all/, `${label}: must not grant write-all`);
+    assert.doesNotMatch(doc, /\bnpm\s+publish\b/, `${label}: must not npm publish`);
+    assert.doesNotMatch(doc, /\bgh\s+(issue|pr)\s+create\b/, `${label}: must not call gh create`);
+    assert.doesNotMatch(doc, /\bgit\s+push\b/, `${label}: must not call git push`);
+    assert.doesNotMatch(doc, /NPM_TOKEN|APP_PRIVATE_KEY/i, `${label}: must not reference npm/app keys`);
 
-  // 6. Every actions/checkout step sets persist-credentials: false
-  const checkoutBlocks = yaml.split(/(?=- name:)/g).filter((block) => block.includes("actions/checkout@"));
-  assert.equal(checkoutBlocks.length, 2);
-  for (const block of checkoutBlocks) {
-    assert.match(block, /persist-credentials:\s*false/);
-  }
-
-  // 7. No untrusted ${{ github.event.* }} or ${{ inputs.* }} inside run: scripts
-  const stepBlocks = yaml.split(/(?=\n\s*- name:)/g);
-  for (const block of stepBlocks) {
-    const runMatch = /\n\s+run:\s*([\s\S]*)$/.exec(block);
-    if (!runMatch) continue;
-    const runBody = runMatch[1];
-    assert.doesNotMatch(
-      runBody,
-      /\$\{\{\s*(github\.event|inputs)\./,
-      "Must never interpolate github.event or inputs directly inside run:",
-    );
-  }
-
-  // 8. GITHUB_TOKEN is NOT exposed to npm ci, typecheck, or test steps
-  for (const block of stepBlocks) {
-    if (/run:\s*npm\s+(ci|run\s+typecheck|test)/.test(block)) {
-      assert.doesNotMatch(
-        block,
-        /GITHUB_TOKEN/,
-        "Release install/typecheck/test steps must not receive GITHUB_TOKEN",
+    // Every uses: action pinned to 40-char commit SHA
+    const usesMatches = [...doc.matchAll(/^\s*uses:\s*([^\s#]+)/gm)].map((m) => m[1]);
+    assert.ok(usesMatches.length >= 5, `${label}: expected pinned checkout/setup-node uses across both jobs`);
+    for (const ref of usesMatches) {
+      assert.match(
+        ref,
+        /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}$/,
+        `${label}: Action ${ref} must be pinned to a 40-char commit SHA`,
       );
+    }
+
+    // Every actions/checkout sets persist-credentials: false
+    const checkoutBlocks = doc
+      .split(/(?=- name:)/g)
+      .filter((block) => block.includes("actions/checkout@"));
+    assert.equal(checkoutBlocks.length, 3, `${label}: expected 3 checkouts (2 verify + 1 trusted main)`);
+    for (const block of checkoutBlocks) {
+      assert.match(block, /persist-credentials:\s*false/, `${label}: checkout must disable persist-credentials`);
+    }
+
+    // No untrusted ${{ github.event.* }} or ${{ inputs.* }} inside run: scripts
+    const stepBlocks = doc.split(/(?=\n\s*- name:)/g);
+    for (const block of stepBlocks) {
+      const runMatch = /\n\s+run:\s*([\s\S]*)$/.exec(block);
+      if (!runMatch) continue;
+      assert.doesNotMatch(
+        runMatch[1],
+        /\$\{\{\s*(github\.event|inputs)\./,
+        `${label}: must never interpolate github.event or inputs inside run:`,
+      );
+    }
+
+    // Release install/typecheck/test steps must NEVER see GITHUB_TOKEN or secrets
+    for (const block of stepBlocks) {
+      if (/run:\s*npm\s+(ci|run\s+typecheck|test)/.test(block)) {
+        assert.doesNotMatch(block, /GITHUB_TOKEN/, `${label}: test/install steps must not receive GITHUB_TOKEN`);
+        assert.doesNotMatch(block, /secrets\./, `${label}: test/install steps must not receive secrets`);
+      }
     }
   }
 
-  // 9. No external writes or npm publishing anywhere in workflow
-  assert.doesNotMatch(yaml, /\bnpm\s+publish\b/);
-  assert.doesNotMatch(yaml, /\bgh\s+(issue|pr)\s+create\b/);
-  assert.doesNotMatch(yaml, /\bgit\s+push\b/);
+  // 4. Secret isolation: Job 1 has ZERO secrets.*; Job 2 checks out ref: main, runs NO npm/plugin code, and scopes PASEO_PLUGINS_PR_TOKEN only to open-pr step
+  assert.doesNotMatch(job1Yaml, /\$\{\{\s*secrets\./);
+  assert.match(job2Yaml, /ref:\s*main/);
+  assert.doesNotMatch(job2Yaml, /release-checkout/);
+  assert.doesNotMatch(job2Yaml, /\bnpm\s+(ci|install|run|test)\b/);
+  const job2SecretMatches = [...job2Yaml.matchAll(/\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}/g)];
+  assert.deepEqual(
+    job2SecretMatches.map((m) => m[1]),
+    ["PASEO_PLUGINS_PR_TOKEN"],
+    "Only PASEO_PLUGINS_PR_TOKEN may appear in trusted write job and only once",
+  );
+  const job2Steps = job2Yaml.split(/(?=\n\s*- name:)/g).filter((s) => s.includes("- name:"));
+  for (const step of job2Steps) {
+    if (step.includes("PASEO_PLUGINS_PR_TOKEN")) {
+      assert.match(step, /run:\s*node scripts\/paseo-submission\.ts open-pr/);
+    } else {
+      assert.doesNotMatch(step, /secrets\./);
+    }
+  }
 
-  // 10. Verify repository package.json still keeps private: true (no npm switch)
+  // 5. Separate version-bound manual recovery workflow checks
+  assert.match(recoveryYaml, /^\s{2}workflow_dispatch:/m);
+  assert.doesNotMatch(recoveryYaml, /^\s{2}release:/m);
+  assert.doesNotMatch(recoveryYaml, /^\s{2}pull_request(_target)?:/m);
+  assert.doesNotMatch(recoveryYaml, /^\s{2}push:/m);
+  assert.match(recoveryYaml, /\brelease_tag:/);
+  assert.match(recoveryYaml, /\bexpected_commit_sha:/);
+  assert.match(recoveryYaml, /\bconfirm_open_pr:/);
+  const recSplitIdx = recoveryYaml.indexOf(job2Marker);
+  assert.ok(recSplitIdx > 0);
+  const recJob1 = recoveryYaml.slice(0, recSplitIdx);
+  const recJob2 = recoveryYaml.slice(recSplitIdx);
+  assert.doesNotMatch(recJob1, /\$\{\{\s*secrets\./);
+  assert.match(recJob2, /ref:\s*main/);
+  assert.doesNotMatch(recJob2, /\bnpm\s+(ci|install|run|test)\b/);
+  assert.doesNotMatch(recJob2, /release-checkout/);
+
+  // 6. Verify repository package.json still keeps private: true (no npm switch)
   const repoPkg = JSON.parse(
     readFileSync(fileURLToPath(new NodeURL("../package.json", import.meta.url)), "utf8"),
   ) as { private?: unknown };
@@ -1092,4 +1163,1127 @@ test("CLI resolve and prepare write GITHUB_OUTPUT and GITHUB_STEP_SUMMARY cleanl
     }),
     2,
   );
+});
+
+
+// ============================================================================
+// Direct Upstream Record Update PR Automation — Synthetic Mock & Security Tests
+// ============================================================================
+
+const REALISTIC_APPROVED_V102_RECORD = {
+  id: "plaonn/poolside",
+  artifact: {
+    kind: "git",
+    remote: "https://github.com/plaonn/paseo-poolside.git",
+    commit: COMMIT_V102,
+    tag: "v1.0.2",
+  },
+  repository: {
+    url: "https://github.com/plaonn/paseo-poolside",
+    commit: COMMIT_V102,
+  },
+  categories: ["sidebar", "utils"],
+  submittedAt: "2026-12-19T17:58:20Z",
+  submittedBy: "plaonn",
+  reviewedAt: "2026-12-23T02:39:12Z",
+  publishedAt: "2026-12-23T02:39:12Z",
+  review: {
+    status: "passed",
+    score: 4,
+    platforms: ["desktop", "web", "ios", "android"],
+    notes: [],
+    capabilities: [
+      {
+        id: "cap.local-commands",
+        label: "Local commands",
+        summary: "Runs the Paseo usage CLI regularly and requests a provider refresh when you press refresh.",
+      },
+      {
+        id: "cap.local-history",
+        label: "Local history",
+        summary: "Stores usage measurements and card order on the host using hashed identifiers.",
+      },
+    ],
+    reviewUrl: "https://github.com/getpaseo/plugins/pull/6484",
+    passed: [
+      {
+        id: "integrity",
+        summary: "Verified the pinned Git tree and plugin entry files.",
+      },
+      {
+        id: "dependencies",
+        summary: "No dependency installation or build step is required.",
+      },
+      {
+        id: "scope",
+        summary: "Runs the Paseo usage CLI regularly and requests a provider refresh when you press refresh.",
+      },
+    ],
+  },
+};
+
+interface RecordedWriteCall {
+  url: string;
+  method: "GET" | "POST" | "PUT";
+  pathname: string;
+  search: string;
+  body?: Record<string, unknown>;
+  authHeader?: string;
+}
+
+type WriteMockRoute = (
+  req: RecordedWriteCall,
+  callIndex: number,
+  init: { signal?: AbortSignal },
+) => FetchResponseLike | Promise<FetchResponseLike>;
+
+function createRecordedWriteFetch(
+  routes: Record<string, WriteMockRoute | FetchResponseLike>,
+): {
+  fetchImpl: WriteFetchLike;
+  calls: RecordedWriteCall[];
+} {
+  const calls: RecordedWriteCall[] = [];
+  const fetchImpl: WriteFetchLike = async (urlStr, init) => {
+    const parsed = new URL(urlStr);
+    const parsedBody =
+      typeof init.body === "string"
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : undefined;
+    const record: RecordedWriteCall = {
+      url: urlStr,
+      method: init.method,
+      pathname: parsed.pathname,
+      search: parsed.search,
+      body: parsedBody,
+      authHeader: init.headers.Authorization,
+    };
+    calls.push(record);
+
+    const keyMethodQuery = `${init.method} ${parsed.pathname}${parsed.search}`;
+    const keyMethodPath = `${init.method} ${parsed.pathname}`;
+    const keyQuery = `${parsed.pathname}${parsed.search}`;
+    const handler =
+      routes[keyMethodQuery] ??
+      routes[keyMethodPath] ??
+      (init.method === "GET" ? routes[keyQuery] ?? routes[parsed.pathname] : undefined);
+
+    if (!handler) {
+      return jsonResponse(
+        { message: `Unmocked write-test route ${keyMethodQuery}` },
+        { status: 404 },
+      );
+    }
+    if (typeof handler === "function") {
+      return await handler(record, calls.length, { signal: init.signal });
+    }
+    return handler;
+  };
+  return { fetchImpl, calls };
+}
+
+function baseUpdatePrRoutes(overrides?: {
+  tag?: string;
+  commit?: string;
+  userResponse?: FetchResponseLike;
+  forkRepoResponse?: FetchResponseLike;
+  upstreamMainSha?: string;
+  forkMainSha?: string;
+  upstreamRecord?: Record<string, unknown> | FetchResponseLike;
+  openIssues?: FetchResponseLike;
+  openPulls?: FetchResponseLike;
+  exactHeadPulls?: WriteMockRoute | FetchResponseLike;
+  shaSearch?: FetchResponseLike;
+  existingForkBranch?: FetchResponseLike;
+  mergeUpstream?: WriteMockRoute | FetchResponseLike;
+  createRef?: WriteMockRoute | FetchResponseLike;
+  putContents?: WriteMockRoute | FetchResponseLike;
+  createPull?: WriteMockRoute | FetchResponseLike;
+  extraRoutes?: Record<string, WriteMockRoute | FetchResponseLike>;
+}): Record<string, WriteMockRoute | FetchResponseLike> {
+  const tag = overrides?.tag ?? "v1.0.3";
+  const commit = overrides?.commit ?? COMMIT_V103;
+  const upstreamMainSha = overrides?.upstreamMainSha ?? UPSTREAM_MAIN_SHA;
+  const forkMainSha = overrides?.forkMainSha ?? upstreamMainSha;
+  const branchName = buildUpdateBranchName(tag, commit);
+  const headQuery = encodeURIComponent(`plaonn:${branchName}`);
+  const searchQuery = encodeURIComponent(`repo:getpaseo/plugins is:pr "${commit}"`);
+
+  const readBase = baseStableReleaseRoutes({
+    tag,
+    commit,
+    annotatedTagSha: TAG_OBJ_V103,
+    openIssues: overrides?.openIssues,
+    openPulls: overrides?.openPulls,
+  });
+
+  const recordPayload =
+    overrides?.upstreamRecord && "ok" in overrides.upstreamRecord
+      ? (overrides.upstreamRecord as FetchResponseLike)
+      : jsonResponse({
+          sha: RECORD_BLOB_SHA,
+          path: "plugins/plaonn/poolside.json",
+          ...encodeContentsJson(overrides?.upstreamRecord ?? REALISTIC_APPROVED_V102_RECORD),
+        });
+
+  const routes: Record<string, WriteMockRoute | FetchResponseLike> = {};
+  for (const [k, v] of Object.entries(readBase)) {
+    routes[`GET ${k}`] =
+      typeof v === "function"
+        ? (req, idx) => (v as MockRoute)(new URL(req.url), idx)
+        : v;
+  }
+
+  Object.assign(routes, {
+    "GET /user":
+      overrides?.userResponse ??
+      jsonResponse(
+        { login: "plaonn" },
+        { headers: { "x-oauth-scopes": "public_repo" } },
+      ),
+    "GET /repos/plaonn/plugins":
+      overrides?.forkRepoResponse ??
+      jsonResponse({
+        full_name: "plaonn/plugins",
+        private: false,
+        fork: true,
+        default_branch: "main",
+        parent: { full_name: "getpaseo/plugins" },
+        source: { full_name: "getpaseo/plugins" },
+        permissions: { push: true, pull: true, admin: true },
+      }),
+    "GET /repos/getpaseo/plugins": jsonResponse({
+      full_name: "getpaseo/plugins",
+      private: false,
+      default_branch: "main",
+    }),
+    "GET /repos/getpaseo/plugins/git/ref/heads/main": jsonResponse({
+      ref: "refs/heads/main",
+      object: { type: "commit", sha: upstreamMainSha },
+    }),
+    [`GET /repos/getpaseo/plugins/contents/plugins/plaonn/poolside.json?ref=${upstreamMainSha}`]:
+      recordPayload,
+    [`GET /repos/getpaseo/plugins/pulls?state=all&head=${headQuery}&per_page=100`]:
+      overrides?.exactHeadPulls ?? jsonResponse([]),
+    [`GET /search/issues?q=${searchQuery}&per_page=30`]:
+      overrides?.shaSearch ??
+      jsonResponse({ total_count: 0, incomplete_results: false, items: [] }),
+    [`GET /repos/plaonn/plugins/git/ref/heads/${branchName}`]:
+      overrides?.existingForkBranch ??
+      jsonResponse({ message: "Not Found" }, { status: 404 }),
+    "GET /repos/plaonn/plugins/git/ref/heads/main": jsonResponse({
+      ref: "refs/heads/main",
+      object: { type: "commit", sha: forkMainSha },
+    }),
+    "POST /repos/plaonn/plugins/merge-upstream":
+      overrides?.mergeUpstream ??
+      jsonResponse({ message: "Successfully fetched and fast-forwarded from upstream.", merge_type: "fast-forward" }),
+    "POST /repos/plaonn/plugins/git/refs":
+      overrides?.createRef ??
+      jsonResponse(
+        {
+          ref: `refs/heads/${branchName}`,
+          object: { type: "commit", sha: upstreamMainSha },
+        },
+        { status: 201 },
+      ),
+    "PUT /repos/plaonn/plugins/contents/plugins/plaonn/poolside.json":
+      overrides?.putContents ??
+      jsonResponse({
+        content: { path: "plugins/plaonn/poolside.json", sha: "b".repeat(40) },
+        commit: { sha: UPDATED_COMMIT_SHA },
+      }),
+    "POST /repos/getpaseo/plugins/pulls":
+      overrides?.createPull ??
+      jsonResponse(
+        {
+          number: 7450,
+          title: `Update plaonn/poolside to ${tag}`,
+          state: "open",
+          html_url: "https://github.com/getpaseo/plugins/pull/7450",
+          head: { ref: branchName, sha: UPDATED_COMMIT_SHA },
+          base: { ref: "main" },
+          user: { login: "plaonn" },
+        },
+        { status: 201 },
+      ),
+    ...(overrides?.extraRoutes ?? {}),
+  });
+
+  return routes;
+}
+
+test("pure helpers enforce SemVer ordering, deterministic branch names, strict PAT scope, minimal record diff, and secret redaction", () => {
+  assert.equal(compareStableVersions("1.0.3", "1.0.2"), 1);
+  assert.equal(compareStableVersions("1.0.2", "1.0.2"), 0);
+  assert.equal(compareStableVersions("1.0.2", "1.0.3"), -1);
+  assert.equal(compareStableVersions("1.10.0", "1.2.9"), 1);
+
+  assert.equal(
+    buildUpdateBranchName("v1.0.3", COMMIT_V103),
+    `poolside/update-v1.0.3-${COMMIT_V103}`,
+  );
+  assert.throws(() => buildUpdateBranchName("v1.0.3-rc.1", COMMIT_V103));
+
+  // OAuth scope validation: ONLY classic public_repo allowed; private/broader scopes fail closed
+  assert.equal(validateOAuthScopesHeader("public_repo").ok, true);
+  assert.equal(validateOAuthScopesHeader("repo").ok, false);
+  assert.equal(validateOAuthScopesHeader("public_repo, repo").ok, false);
+  assert.equal(validateOAuthScopesHeader("public_repo, workflow").ok, false);
+  assert.equal(validateOAuthScopesHeader("public_repo, delete_repo").ok, false);
+  assert.equal(validateOAuthScopesHeader("").ok, false);
+  assert.equal(validateOAuthScopesHeader(null).ok, false);
+
+  // Record update mutates ONLY artifact.commit, artifact.tag, repository.commit; preserves review/timestamps/categories verbatim
+  const rawOriginal = `${JSON.stringify(REALISTIC_APPROVED_V102_RECORD, null, 2)}\n`;
+  const updated = buildUpdatedRegistryRecord(rawOriginal, {
+    tag: "v1.0.3",
+    commitSha: COMMIT_V103,
+  });
+  assert.equal(updated.ok, true);
+  if (updated.ok) {
+    assert.deepEqual(updated.changedPaths, [
+      "artifact.commit",
+      "artifact.tag",
+      "repository.commit",
+    ]);
+    assert.deepEqual(updated.categories, ["sidebar", "utils"]);
+    const parsedUpdated = JSON.parse(updated.updatedJson) as typeof REALISTIC_APPROVED_V102_RECORD;
+    assert.equal(parsedUpdated.artifact.commit, COMMIT_V103);
+    assert.equal(parsedUpdated.artifact.tag, "v1.0.3");
+    assert.equal(parsedUpdated.repository.commit, COMMIT_V103);
+    assert.equal(parsedUpdated.artifact.remote, REALISTIC_APPROVED_V102_RECORD.artifact.remote);
+    assert.equal(parsedUpdated.repository.url, REALISTIC_APPROVED_V102_RECORD.repository.url);
+    assert.deepEqual(parsedUpdated.categories, REALISTIC_APPROVED_V102_RECORD.categories);
+    assert.equal(parsedUpdated.submittedAt, REALISTIC_APPROVED_V102_RECORD.submittedAt);
+    assert.equal(parsedUpdated.submittedBy, REALISTIC_APPROVED_V102_RECORD.submittedBy);
+    assert.equal(parsedUpdated.publishedAt, REALISTIC_APPROVED_V102_RECORD.publishedAt);
+    assert.equal(parsedUpdated.reviewedAt, REALISTIC_APPROVED_V102_RECORD.reviewedAt);
+    assert.deepEqual(parsedUpdated.review, REALISTIC_APPROVED_V102_RECORD.review);
+    assert.deepEqual(
+      Object.keys(parsedUpdated),
+      Object.keys(REALISTIC_APPROVED_V102_RECORD),
+    );
+  }
+
+  // PR body is factual and explicitly does not impersonate upstream reviewer
+  const prBody = buildUpdatePullRequestBody({
+    tag: "v1.0.3",
+    commitSha: COMMIT_V103,
+    previousCommit: COMMIT_V102,
+    previousTag: "v1.0.2",
+    categories: ["sidebar", "utils"],
+    mode: "release",
+  });
+  assert.match(prBody, /plaonn\/poolside/);
+  assert.match(prBody, new RegExp(COMMIT_V103));
+  assert.match(prBody, /not\*\* an upstream review or approval/i);
+  assert.match(prBody, /Submitted for @plaonn/);
+  assert.doesNotMatch(prBody, /Review passed|Score:\s*4|paseo-bot approved/i);
+
+  // Secret redaction removes raw, URL-encoded, and base64 forms
+  const encoded = encodeURIComponent(SYNTHETIC_PR_TOKEN);
+  const b64 = Buffer.from(SYNTHETIC_PR_TOKEN, "utf8").toString("base64");
+  const redacted = redactSecrets(
+    `raw=${SYNTHETIC_PR_TOKEN} enc=${encoded} b64=${b64}`,
+    [SYNTHETIC_PR_TOKEN],
+  );
+  assert.equal(redacted.includes(SYNTHETIC_PR_TOKEN), false);
+  assert.equal(redacted.includes(b64), false);
+  assert.match(redacted, /\[REDACTED\]/);
+});
+
+test("GitHubPrWriteClient enforces fixed destination/path allowlist and blocks forbidden methods before calling fetch", async () => {
+  const { fetchImpl, calls } = createRecordedWriteFetch({});
+  const client = new GitHubPrWriteClient({
+    token: SYNTHETIC_PR_TOKEN,
+    forkRepo: "plaonn/plugins",
+    upstreamRepo: "getpaseo/plugins",
+    recordPath: "plugins/plaonn/poolside.json",
+    fetchImpl,
+  });
+
+  // Constructor refuses unexpected record path
+  assert.throws(() =>
+    new GitHubPrWriteClient({
+      token: SYNTHETIC_PR_TOKEN,
+      forkRepo: "plaonn/plugins",
+      upstreamRepo: "getpaseo/plugins",
+      recordPath: "plugins/other/evil.json",
+      fetchImpl,
+    }),
+  );
+
+  // Disallowed write targets: merge, review approval, labels, issue create, branch delete, other file, other repo, off-origin
+  const disallowedCalls = [
+    client.requestJson("DELETE" as "POST", "/repos/plaonn/plugins/git/refs/heads/poolside/update-v1.0.3"),
+    client.requestJson("PATCH" as "POST", "/repos/plaonn/plugins/git/refs/heads/poolside/update-v1.0.3", { force: true }),
+    client.putJson("/repos/getpaseo/plugins/pulls/7450/merge", {}),
+    client.postJson("/repos/getpaseo/plugins/pulls/7450/reviews", { event: "APPROVE" }),
+    client.postJson("/repos/getpaseo/plugins/issues/7450/labels", { labels: ["submission"] }),
+    client.postJson("/repos/getpaseo/plugins/issues", { title: "Poolside" }),
+    client.putJson("/repos/plaonn/plugins/contents/plugins/other/other.json", {}),
+    client.putJson("/repos/getpaseo/plugins/contents/plugins/plaonn/poolside.json", {}),
+    client.postJson("https://evil.example/repos/getpaseo/plugins/pulls", {}),
+    client.postJson("/repos/getpaseo/plugins/pulls?extra=1", {}),
+  ];
+
+  for (const promise of disallowedCalls) {
+    const res = await promise;
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.ok(res.kind === "disallowed_write" || res.kind === "invalid_url");
+    }
+  }
+  assert.equal(calls.length, 0, "Zero network/fetch calls may be issued for disallowed write paths or methods");
+});
+
+test("happy path opens exact one PR with synthetic credentials, exact single-file diff, zero real network, and no secret in outputs", async (t) => {
+  // Guard globalThis.fetch to prove zero real network calls happen on mocked write paths
+  const originalGlobalFetch = globalThis.fetch;
+  let globalFetchCalled = false;
+  globalThis.fetch = (async () => {
+    globalFetchCalled = true;
+    throw new Error("Real network fetch must never be called during mocked write tests");
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalGlobalFetch;
+  });
+
+  const { fetchImpl, calls } = createRecordedWriteFetch(baseUpdatePrRoutes());
+  const result = await openUpstreamUpdatePr({
+    mode: "release",
+    sourceRepo: "plaonn/paseo-poolside",
+    tag: "v1.0.3",
+    expectedCommit: COMMIT_V103,
+    eventName: "release",
+    eventRef: "refs/tags/v1.0.3",
+    eventSha: COMMIT_V103,
+    readToken: SYNTHETIC_READ_TOKEN,
+    prToken: SYNTHETIC_PR_TOKEN,
+    fetchImpl,
+  });
+
+  assert.equal(globalFetchCalled, false);
+  assert.equal(result.status, "pr_created");
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.pullRequest?.number, 7450);
+  assert.equal(result.pullRequest?.url, "https://github.com/getpaseo/plugins/pull/7450");
+  assert.equal(result.branchName, `poolside/update-v1.0.3-${COMMIT_V103}`);
+
+  // Verify EXACT write calls: 1 branch create, 1 single-file PUT, 1 PR create — NO merge/approve/label/delete/force-push
+  const writeCalls = calls.filter((c) => c.method !== "GET");
+  assert.deepEqual(
+    writeCalls.map((c) => `${c.method} ${c.pathname}`),
+    [
+      "POST /repos/plaonn/plugins/git/refs",
+      "PUT /repos/plaonn/plugins/contents/plugins/plaonn/poolside.json",
+      "POST /repos/getpaseo/plugins/pulls",
+    ],
+  );
+
+  // Verify exact branch payload
+  assert.deepEqual(writeCalls[0].body, {
+    ref: `refs/heads/poolside/update-v1.0.3-${COMMIT_V103}`,
+    sha: UPSTREAM_MAIN_SHA,
+  });
+
+  // Verify exact PUT file content mutates ONLY artifact.commit, artifact.tag, repository.commit
+  const putBody = writeCalls[1].body!;
+  assert.equal(putBody.sha, RECORD_BLOB_SHA);
+  assert.equal(putBody.branch, `poolside/update-v1.0.3-${COMMIT_V103}`);
+  const committedText = Buffer.from(String(putBody.content), "base64").toString("utf8");
+  const committedJson = JSON.parse(committedText) as typeof REALISTIC_APPROVED_V102_RECORD;
+  assert.equal(committedJson.artifact.commit, COMMIT_V103);
+  assert.equal(committedJson.artifact.tag, "v1.0.3");
+  assert.equal(committedJson.repository.commit, COMMIT_V103);
+  assert.deepEqual(committedJson.review, REALISTIC_APPROVED_V102_RECORD.review);
+  assert.equal(committedJson.reviewedAt, REALISTIC_APPROVED_V102_RECORD.reviewedAt);
+  assert.equal(committedJson.publishedAt, REALISTIC_APPROVED_V102_RECORD.publishedAt);
+  assert.equal(committedJson.submittedAt, REALISTIC_APPROVED_V102_RECORD.submittedAt);
+  assert.deepEqual(committedJson.categories, REALISTIC_APPROVED_V102_RECORD.categories);
+
+  // Verify exact PR payload
+  const prPayload = writeCalls[2].body!;
+  assert.equal(prPayload.title, "Update plaonn/poolside to v1.0.3");
+  assert.equal(prPayload.head, `plaonn:poolside/update-v1.0.3-${COMMIT_V103}`);
+  assert.equal(prPayload.base, "main");
+  assert.equal(prPayload.maintainer_can_modify, true);
+
+  // Verify zero secret leakage in result JSON or rendered summary
+  const summary = renderUpdatePrStepSummary(result);
+  const serialized = JSON.stringify(result) + "\n" + summary;
+  assert.equal(serialized.includes(SYNTHETIC_PR_TOKEN), false);
+  assert.equal(serialized.includes(SYNTHETIC_READ_TOKEN), false);
+  assert.match(summary, /#7450/);
+  assert.match(summary, /plugins\/plaonn\/poolside\.json/);
+});
+
+test("fork behind upstream fast-forwards via merge-upstream and verifies exact base; diverged or moved upstream fails closed", async () => {
+  // Case 1: Fork main is behind -> merge-upstream succeeds -> re-read matches upstreamMainSha -> PR opens
+  {
+    let forkMainCurrent = FORK_BEHIND_SHA;
+    const routes = baseUpdatePrRoutes({
+      forkMainSha: FORK_BEHIND_SHA,
+      mergeUpstream: () => {
+        forkMainCurrent = UPSTREAM_MAIN_SHA;
+        return jsonResponse({ merge_type: "fast-forward" });
+      },
+      extraRoutes: {
+        "GET /repos/plaonn/plugins/git/ref/heads/main": () =>
+          jsonResponse({
+            ref: "refs/heads/main",
+            object: { type: "commit", sha: forkMainCurrent },
+          }),
+      },
+    });
+    const { fetchImpl, calls } = createRecordedWriteFetch(routes);
+    const result = await openUpstreamUpdatePr({
+      mode: "release",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      readToken: SYNTHETIC_READ_TOKEN,
+      prToken: SYNTHETIC_PR_TOKEN,
+      fetchImpl,
+    });
+    assert.equal(result.status, "pr_created");
+    assert.equal(result.exitCode, 0);
+    const writeCalls = calls.filter((c) => c.method !== "GET");
+    assert.equal(writeCalls[0].pathname, "/repos/plaonn/plugins/merge-upstream");
+    assert.equal(writeCalls.length, 4);
+  }
+
+  // Case 2: Fork main diverged (409 Conflict) -> fails closed with zero branch/file/PR writes
+  {
+    const { fetchImpl, calls } = createRecordedWriteFetch(
+      baseUpdatePrRoutes({
+        forkMainSha: FORK_BEHIND_SHA,
+        mergeUpstream: jsonResponse({ message: "Merge conflict" }, { status: 409 }),
+      }),
+    );
+    const result = await openUpstreamUpdatePr({
+      mode: "release",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      prToken: SYNTHETIC_PR_TOKEN,
+      fetchImpl,
+    });
+    assert.equal(result.status, "blocked_fork_diverged");
+    assert.equal(result.exitCode, 1);
+    const postOrPut = calls.filter((c) => c.method !== "GET");
+    assert.deepEqual(
+      postOrPut.map((c) => c.pathname),
+      ["/repos/plaonn/plugins/merge-upstream"],
+    );
+  }
+
+  // Case 3: Upstream advanced mid-sync so fork main no longer matches verified upstreamBaseSha -> blocked_upstream_moved
+  {
+    let syncCalls = 0;
+    const OTHER_UPSTREAM_SHA = "cc2435f7c9e4d56789012cdef3456789012bcdef";
+    const { fetchImpl, calls } = createRecordedWriteFetch(
+      baseUpdatePrRoutes({
+        forkMainSha: FORK_BEHIND_SHA,
+        mergeUpstream: () => {
+          syncCalls += 1;
+          return jsonResponse({ merge_type: "fast-forward" });
+        },
+        extraRoutes: {
+          "GET /repos/plaonn/plugins/git/ref/heads/main": () =>
+            jsonResponse({
+              ref: "refs/heads/main",
+              object: { type: "commit", sha: syncCalls === 0 ? FORK_BEHIND_SHA : OTHER_UPSTREAM_SHA },
+            }),
+        },
+      }),
+    );
+    const result = await openUpstreamUpdatePr({
+      mode: "release",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      prToken: SYNTHETIC_PR_TOKEN,
+      fetchImpl,
+    });
+    assert.equal(result.status, "blocked_upstream_moved");
+    assert.equal(result.exitCode, 1);
+    assert.equal(
+      calls.filter((c) => c.pathname.endsWith("/git/refs") || c.pathname.endsWith("/pulls")).filter((c) => c.method === "POST").length,
+      0,
+    );
+  }
+});
+
+test("duplicate remote branch, open/closed/reopened PRs, and already-approved commits block all writes", async () => {
+  const branchName = buildUpdateBranchName("v1.0.3", COMMIT_V103);
+
+  const cases: Array<{
+    name: string;
+    routes: Record<string, WriteMockRoute | FetchResponseLike>;
+    expectedStatus: string;
+    expectedExitCode: 0 | 1;
+  }> = [
+    {
+      name: "existing remote branch on fork (no force push)",
+      routes: baseUpdatePrRoutes({
+        existingForkBranch: jsonResponse({
+          ref: `refs/heads/${branchName}`,
+          object: { type: "commit", sha: UPSTREAM_MAIN_SHA },
+        }),
+      }),
+      expectedStatus: "blocked_branch_exists",
+      expectedExitCode: 1,
+    },
+    {
+      name: "exact closed PR on deterministic branch",
+      routes: baseUpdatePrRoutes({
+        exactHeadPulls: jsonResponse([
+          {
+            number: 7401,
+            title: "Update plaonn/poolside to v1.0.3",
+            state: "closed",
+            html_url: "https://github.com/getpaseo/plugins/pull/7401",
+            head: { ref: branchName, sha: UPDATED_COMMIT_SHA },
+            base: { ref: "main" },
+            user: { login: "plaonn" },
+          },
+        ]),
+      }),
+      expectedStatus: "duplicate_closed",
+      expectedExitCode: 1,
+    },
+    {
+      name: "exact reopened (open) PR on deterministic branch",
+      routes: baseUpdatePrRoutes({
+        exactHeadPulls: jsonResponse([
+          {
+            number: 7402,
+            title: "Update plaonn/poolside to v1.0.3",
+            state: "open",
+            html_url: "https://github.com/getpaseo/plugins/pull/7402",
+            head: { ref: branchName, sha: UPDATED_COMMIT_SHA },
+            base: { ref: "main" },
+            user: { login: "plaonn" },
+          },
+        ]),
+      }),
+      expectedStatus: "duplicate_open",
+      expectedExitCode: 0,
+    },
+    {
+      name: "closed PR referencing same commit SHA via search",
+      routes: baseUpdatePrRoutes({
+        shaSearch: jsonResponse({
+          total_count: 1,
+          incomplete_results: false,
+          items: [
+            {
+              number: 7403,
+              title: "Review Poolside",
+              state: "closed",
+              html_url: "https://github.com/getpaseo/plugins/pull/7403",
+            },
+          ],
+        }),
+      }),
+      expectedStatus: "duplicate_closed",
+      expectedExitCode: 1,
+    },
+    {
+      name: "open Poolside submission issue",
+      routes: baseUpdatePrRoutes({
+        openIssues: jsonResponse([
+          {
+            number: 7404,
+            title: "Poolside",
+            state: "open",
+            labels: [{ name: "submission" }],
+            html_url: "https://github.com/getpaseo/plugins/issues/7404",
+            body: `### Source\n\nhttps://github.com/plaonn/paseo-poolside/tree/${COMMIT_V103}\n`,
+          },
+        ]),
+      }),
+      expectedStatus: "duplicate_open",
+      expectedExitCode: 0,
+    },
+    {
+      name: "already approved commit on upstream main",
+      routes: baseUpdatePrRoutes({
+        upstreamRecord: {
+          ...REALISTIC_APPROVED_V102_RECORD,
+          artifact: {
+            ...REALISTIC_APPROVED_V102_RECORD.artifact,
+            commit: COMMIT_V103,
+            tag: "v1.0.3",
+          },
+          repository: {
+            ...REALISTIC_APPROVED_V102_RECORD.repository,
+            commit: COMMIT_V103,
+          },
+        },
+      }),
+      expectedStatus: "already_approved",
+      expectedExitCode: 0,
+    },
+  ];
+
+  for (const tc of cases) {
+    const { fetchImpl, calls } = createRecordedWriteFetch(tc.routes);
+    const result = await openUpstreamUpdatePr({
+      mode: "release",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      prToken: SYNTHETIC_PR_TOKEN,
+      fetchImpl,
+    });
+    assert.equal(result.status, tc.expectedStatus, `Case "${tc.name}" status mismatch`);
+    assert.equal(result.exitCode, tc.expectedExitCode, `Case "${tc.name}" exitCode mismatch`);
+    assert.equal(
+      calls.filter((c) => c.method !== "GET").length,
+      0,
+      `Case "${tc.name}" must issue ZERO write requests`,
+    );
+  }
+});
+
+test("old/changed upstream record, stale/moved tag, missing fork, fork conflict, and token/scope problems fail closed with zero writes", async () => {
+  // 1. Missing token -> ZERO network calls at all + fallback submission link + setup instructions
+  {
+    const { fetchImpl, calls } = createRecordedWriteFetch(baseUpdatePrRoutes());
+    const result = await openUpstreamUpdatePr({
+      mode: "release",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      prToken: "",
+      fetchImpl,
+    });
+    assert.equal(result.status, "blocked_missing_token");
+    assert.equal(result.exitCode, 1);
+    assert.equal(calls.length, 0, "Missing token must fail closed with zero network calls");
+    assert.ok(result.fallbackSubmissionUrl?.includes(COMMIT_V103));
+    assert.ok((result.setupInstructions?.length ?? 0) >= 3);
+    const summary = renderUpdatePrStepSummary(result);
+    assert.match(summary, /Open prefilled Paseo plugin submission form/);
+    assert.match(summary, /plaonn\/plugins/);
+  }
+
+  // 2. Dry-run mode -> ZERO network calls
+  {
+    const { fetchImpl, calls } = createRecordedWriteFetch(baseUpdatePrRoutes());
+    const result = await openUpstreamUpdatePr({
+      mode: "workflow_dispatch_dry_run",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      prToken: SYNTHETIC_PR_TOKEN,
+      fetchImpl,
+    });
+    assert.equal(result.status, "blocked_dry_run_mode");
+    assert.equal(result.exitCode, 1);
+    assert.equal(calls.length, 0);
+  }
+
+  // 3. Manual recovery without exact version-bound confirm -> ZERO network calls
+  {
+    const { fetchImpl, calls } = createRecordedWriteFetch(baseUpdatePrRoutes());
+    const result = await openUpstreamUpdatePr({
+      mode: "manual_recovery",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      confirmOpenPr: "open-pr:v1.0.2",
+      prToken: SYNTHETIC_PR_TOKEN,
+      fetchImpl,
+    });
+    assert.equal(result.status, "blocked_invalid_input");
+    assert.equal(result.exitCode, 1);
+    assert.equal(calls.length, 0);
+  }
+
+  const readOnlyFailCases: Array<{
+    name: string;
+    routes: Record<string, WriteMockRoute | FetchResponseLike>;
+    expectedStatus: string;
+  }> = [
+    {
+      name: "plaonn/plugins fork missing (404)",
+      routes: baseUpdatePrRoutes({
+        forkRepoResponse: jsonResponse({ message: "Not Found" }, { status: 404 }),
+      }),
+      expectedStatus: "blocked_fork_missing",
+    },
+    {
+      name: "plaonn/plugins exists as non-fork conflict",
+      routes: baseUpdatePrRoutes({
+        forkRepoResponse: jsonResponse({
+          full_name: "plaonn/plugins",
+          private: false,
+          fork: false,
+          default_branch: "main",
+          permissions: { push: true },
+        }),
+      }),
+      expectedStatus: "blocked_fork_conflict",
+    },
+    {
+      name: "PAT carries private repo scope",
+      routes: baseUpdatePrRoutes({
+        userResponse: jsonResponse(
+          { login: "plaonn" },
+          { headers: { "x-oauth-scopes": "repo" } },
+        ),
+      }),
+      expectedStatus: "blocked_excessive_token_scope",
+    },
+    {
+      name: "PAT authenticated as wrong GitHub user",
+      routes: baseUpdatePrRoutes({
+        userResponse: jsonResponse(
+          { login: "someone-else" },
+          { headers: { "x-oauth-scopes": "public_repo" } },
+        ),
+      }),
+      expectedStatus: "blocked_token_identity",
+    },
+    {
+      name: "PAT lacks push permission on fork",
+      routes: baseUpdatePrRoutes({
+        forkRepoResponse: jsonResponse({
+          full_name: "plaonn/plugins",
+          private: false,
+          fork: true,
+          default_branch: "main",
+          parent: { full_name: "getpaseo/plugins" },
+          source: { full_name: "getpaseo/plugins" },
+          permissions: { push: false },
+        }),
+      }),
+      expectedStatus: "blocked_token_permissions",
+    },
+    {
+      name: "upstream already approved newer v1.0.4 (stale release)",
+      routes: baseUpdatePrRoutes({
+        upstreamRecord: {
+          ...REALISTIC_APPROVED_V102_RECORD,
+          artifact: {
+            ...REALISTIC_APPROVED_V102_RECORD.artifact,
+            tag: "v1.0.4",
+            commit: COMMIT_V103_MOVED,
+          },
+          repository: {
+            ...REALISTIC_APPROVED_V102_RECORD.repository,
+            commit: COMMIT_V103_MOVED,
+          },
+        },
+      }),
+      expectedStatus: "blocked_stale_release",
+    },
+    {
+      name: "upstream record missing (404)",
+      routes: baseUpdatePrRoutes({
+        upstreamRecord: jsonResponse({ message: "Not Found" }, { status: 404 }),
+      }),
+      expectedStatus: "blocked_missing_upstream_record",
+    },
+    {
+      name: "upstream record remote origin changed",
+      routes: baseUpdatePrRoutes({
+        upstreamRecord: {
+          ...REALISTIC_APPROVED_V102_RECORD,
+          artifact: {
+            ...REALISTIC_APPROVED_V102_RECORD.artifact,
+            remote: "https://github.com/other/paseo-poolside.git",
+          },
+        },
+      }),
+      expectedStatus: "blocked_upstream_record_changed",
+    },
+    {
+      name: "tag moved concurrently on source repo",
+      routes: baseUpdatePrRoutes({
+        commit: COMMIT_V103_MOVED,
+      }),
+      expectedStatus: "blocked_tag_changed",
+    },
+    {
+      name: "incomplete search results fail closed as unknown_upstream",
+      routes: baseUpdatePrRoutes({
+        shaSearch: jsonResponse({ total_count: 0, incomplete_results: true, items: [] }),
+      }),
+      expectedStatus: "unknown_upstream",
+    },
+  ];
+
+  for (const tc of readOnlyFailCases) {
+    const { fetchImpl, calls } = createRecordedWriteFetch(tc.routes);
+    const result = await openUpstreamUpdatePr({
+      mode: "release",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      prToken: SYNTHETIC_PR_TOKEN,
+      fetchImpl,
+    });
+    assert.equal(result.status, tc.expectedStatus, `Case "${tc.name}" status mismatch`);
+    assert.equal(result.exitCode, 1, `Case "${tc.name}" must fail closed`);
+    assert.equal(
+      calls.filter((c) => c.method !== "GET").length,
+      0,
+      `Case "${tc.name}" must issue ZERO write requests`,
+    );
+  }
+});
+
+test("HTTP timeout and 5xx ambiguity never retry writes and perform exact readback before deciding PR state", async () => {
+  const branchName = buildUpdateBranchName("v1.0.3", COMMIT_V103);
+
+  // Case 1: Timeout on POST /pulls + readback finds 0 PRs -> ambiguous_pr_state, NO retry (1 POST only)
+  {
+    const { fetchImpl, calls } = createRecordedWriteFetch(
+      baseUpdatePrRoutes({
+        createPull: async (_req, _idx, init) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener("abort", () =>
+              reject(new Error(`timeout echoing ${SYNTHETIC_PR_TOKEN}`)),
+            );
+          }),
+      }),
+    );
+    const result = await openUpstreamUpdatePr({
+      mode: "release",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      prToken: SYNTHETIC_PR_TOKEN,
+      timeoutMs: 25,
+      fetchImpl,
+    });
+    assert.equal(result.status, "ambiguous_pr_state");
+    assert.equal(result.exitCode, 1);
+    assert.equal(
+      calls.filter((c) => c.method === "POST" && c.pathname === "/repos/getpaseo/plugins/pulls").length,
+      1,
+      "Must NEVER retry POST /pulls after ambiguous timeout",
+    );
+    assert.equal(
+      JSON.stringify(result).includes(SYNTHETIC_PR_TOKEN),
+      false,
+      "Token echoed by network error must be redacted",
+    );
+  }
+
+  // Case 2: 502 on POST /pulls + readback confirms EXACT 1 open PR with matching head ref & updatedCommitSha -> pr_created (recoveredByReadback)
+  {
+    let pullQueryCount = 0;
+    const { fetchImpl, calls } = createRecordedWriteFetch(
+      baseUpdatePrRoutes({
+        exactHeadPulls: () => {
+          pullQueryCount += 1;
+          if (pullQueryCount === 1) return jsonResponse([]);
+          return jsonResponse([
+            {
+              number: 7451,
+              title: "Update plaonn/poolside to v1.0.3",
+              state: "open",
+              html_url: "https://github.com/getpaseo/plugins/pull/7451",
+              head: { ref: branchName, sha: UPDATED_COMMIT_SHA },
+              base: { ref: "main" },
+              user: { login: "plaonn" },
+            },
+          ]);
+        },
+        createPull: jsonResponse({ message: "Bad Gateway" }, { status: 502 }),
+      }),
+    );
+    const result = await openUpstreamUpdatePr({
+      mode: "release",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      prToken: SYNTHETIC_PR_TOKEN,
+      fetchImpl,
+    });
+    assert.equal(result.status, "pr_created");
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.pullRequest?.number, 7451);
+    assert.equal(result.pullRequest?.recoveredByReadback, true);
+    assert.equal(
+      calls.filter((c) => c.method === "POST" && c.pathname === "/repos/getpaseo/plugins/pulls").length,
+      1,
+    );
+  }
+
+  // Case 3: 502 on POST /pulls + readback has mismatched head SHA -> ambiguous_pr_state (no retry!)
+  {
+    let pullQueryCount = 0;
+    const { fetchImpl, calls } = createRecordedWriteFetch(
+      baseUpdatePrRoutes({
+        exactHeadPulls: () => {
+          pullQueryCount += 1;
+          if (pullQueryCount === 1) return jsonResponse([]);
+          return jsonResponse([
+            {
+              number: 7452,
+              title: "Update plaonn/poolside to v1.0.3",
+              state: "open",
+              html_url: "https://github.com/getpaseo/plugins/pull/7452",
+              head: { ref: branchName, sha: "0".repeat(40) },
+              base: { ref: "main" },
+              user: { login: "plaonn" },
+            },
+          ]);
+        },
+        createPull: jsonResponse({ message: "Bad Gateway" }, { status: 502 }),
+      }),
+    );
+    const result = await openUpstreamUpdatePr({
+      mode: "release",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      prToken: SYNTHETIC_PR_TOKEN,
+      fetchImpl,
+    });
+    assert.equal(result.status, "ambiguous_pr_state");
+    assert.equal(result.exitCode, 1);
+    assert.equal(
+      calls.filter((c) => c.method === "POST" && c.pathname === "/repos/getpaseo/plugins/pulls").length,
+      1,
+    );
+  }
+
+  // Case 4: 500 on branch create -> stops immediately without PUT contents or POST pulls
+  {
+    const { fetchImpl, calls } = createRecordedWriteFetch(
+      baseUpdatePrRoutes({
+        createRef: jsonResponse({ message: "Internal Server Error" }, { status: 500 }),
+      }),
+    );
+    const result = await openUpstreamUpdatePr({
+      mode: "release",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      prToken: SYNTHETIC_PR_TOKEN,
+      fetchImpl,
+    });
+    assert.equal(result.status, "ambiguous_write_state");
+    assert.equal(result.exitCode, 1);
+    assert.equal(calls.filter((c) => c.method === "PUT").length, 0);
+    assert.equal(
+      calls.filter((c) => c.method === "POST" && c.pathname === "/repos/getpaseo/plugins/pulls").length,
+      0,
+    );
+  }
+
+  // Case 5: 500 on single-file PUT -> stops before opening any PR (no retry, no branch delete)
+  {
+    const { fetchImpl, calls } = createRecordedWriteFetch(
+      baseUpdatePrRoutes({
+        putContents: jsonResponse({ message: "Internal Server Error" }, { status: 500 }),
+      }),
+    );
+    const result = await openUpstreamUpdatePr({
+      mode: "release",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+      prToken: SYNTHETIC_PR_TOKEN,
+      fetchImpl,
+    });
+    assert.equal(result.status, "ambiguous_write_state");
+    assert.equal(result.exitCode, 1);
+    assert.equal(
+      calls.filter((c) => c.method === "POST" && c.pathname === "/repos/getpaseo/plugins/pulls").length,
+      0,
+    );
+  }
+});
+
+test("CLI open-pr supports release and version-bound manual recovery, blocks dry-run/unsupported events, and redacts secrets", async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), "poolside-openpr-cli-"));
+  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  const checkoutDir = makeCheckoutFixture(t);
+
+  // 1. CLI prepare writes GITHUB_OUTPUT status=ready for job 2 gating
+  {
+    const outputPath = join(workDir, "prepare_output.txt");
+    const summaryPath = join(workDir, "prepare_summary.md");
+    const { fetchImpl } = createRecordedFetch(baseStableReleaseRoutes());
+    const code = await runCli(["prepare"], {
+      fetchImpl,
+      env: {
+        GITHUB_EVENT_NAME: "release",
+        GITHUB_REPOSITORY: "plaonn/paseo-poolside",
+        GITHUB_REF: "refs/tags/v1.0.3",
+        GITHUB_SHA: COMMIT_V103,
+        RELEASE_TAG: "v1.0.3",
+        EXPECTED_COMMIT_SHA: COMMIT_V103,
+        RELEASE_CHECKOUT_DIR: checkoutDir,
+        RELEASE_CHECKOUT_HEAD_SHA: COMMIT_V103,
+        GITHUB_OUTPUT: outputPath,
+        GITHUB_STEP_SUMMARY: summaryPath,
+      },
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(code, 0);
+    const out = readFileSync(outputPath, "utf8");
+    assert.match(out, /^status=ready$/m);
+    assert.match(out, /^release_tag=v1\.0\.3$/m);
+    assert.match(out, new RegExp(`^commit_sha=${COMMIT_V103}$`, "m"));
+  }
+
+  // 2. CLI open-pr in manual recovery mode with exact confirmation succeeds with zero secret leakage
+  {
+    const summaryPath = join(workDir, "recovery_summary.md");
+    const stdoutLines: string[] = [];
+    const stderrLines: string[] = [];
+    const { fetchImpl } = createRecordedWriteFetch(baseUpdatePrRoutes());
+    const code = await runCli(["open-pr"], {
+      fetchImpl,
+      env: {
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        RECOVERY_MODE: "true",
+        GITHUB_REPOSITORY: "plaonn/paseo-poolside",
+        RELEASE_TAG: "v1.0.3",
+        EXPECTED_COMMIT_SHA: COMMIT_V103,
+        CONFIRM_OPEN_PR: "open-pr:v1.0.3",
+        GITHUB_TOKEN: SYNTHETIC_READ_TOKEN,
+        PASEO_PLUGINS_PR_TOKEN: SYNTHETIC_PR_TOKEN,
+        GITHUB_STEP_SUMMARY: summaryPath,
+      },
+      stdout: (line) => stdoutLines.push(line),
+      stderr: (line) => stderrLines.push(line),
+    });
+    assert.equal(code, 0);
+    const combined = `${stdoutLines.join("\n")}\n${stderrLines.join("\n")}\n${readFileSync(summaryPath, "utf8")}`;
+    assert.match(combined, /pr_created/);
+    assert.match(combined, /Manual version-bound recovery/);
+    assert.equal(combined.includes(SYNTHETIC_PR_TOKEN), false);
+    assert.equal(combined.includes(SYNTHETIC_READ_TOKEN), false);
+  }
+
+  // 3. CLI open-pr rejects dry-run workflow_dispatch (no RECOVERY_MODE) and pull_request with ZERO network calls
+  for (const eventName of ["workflow_dispatch", "pull_request", ""]) {
+    const { fetchImpl, calls } = createRecordedWriteFetch(baseUpdatePrRoutes());
+    const code = await runCli(["open-pr"], {
+      fetchImpl,
+      env: {
+        GITHUB_EVENT_NAME: eventName,
+        GITHUB_REPOSITORY: "plaonn/paseo-poolside",
+        RELEASE_TAG: "v1.0.3",
+        EXPECTED_COMMIT_SHA: COMMIT_V103,
+        PASEO_PLUGINS_PR_TOKEN: SYNTHETIC_PR_TOKEN,
+      },
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(code, 1);
+    assert.equal(calls.length, 0, `Event "${eventName}" must make zero network calls`);
+  }
 });

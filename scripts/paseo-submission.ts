@@ -6,6 +6,8 @@ import { pathToFileURL } from "node:url";
 
 export const DEFAULT_SOURCE_REPO = "plaonn/paseo-poolside";
 export const DEFAULT_UPSTREAM_REPO = "getpaseo/plugins";
+export const DEFAULT_UPSTREAM_BASE_BRANCH = "main";
+export const DEFAULT_FORK_REPO = "plaonn/plugins";
 export const DEFAULT_REGISTRY_RECORD_PATH = "plugins/plaonn/poolside.json";
 export const DEFAULT_PLUGIN_ID = "poolside";
 export const DEFAULT_PLUGIN_REGISTRY_ID = "plaonn/poolside";
@@ -13,6 +15,8 @@ export const DEFAULT_PLUGIN_TITLE = "Poolside";
 export const DEFAULT_TEMPLATE_NAME = "submit-plugin.yml";
 export const DEFAULT_CATEGORIES = ["Sidebar", "Utils"] as const;
 export const DEFAULT_API_BASE = "https://api.github.com";
+export const DEFAULT_PR_TOKEN_ENV = "PASEO_PLUGINS_PR_TOKEN";
+export const REQUIRED_PAT_SCOPE = "public_repo";
 export const MAX_UPSTREAM_PAGES = 10;
 export const MAX_TAG_PEEL_DEPTH = 5;
 
@@ -23,7 +27,7 @@ const TEMPLATE_NAME_RE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
 const GITHUB_COMMIT_TREE_URL_RE =
   /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/tree\/[0-9a-f]{40}$/;
 
-export type WorkflowMode = "release" | "workflow_dispatch_dry_run";
+export type WorkflowMode = "release" | "workflow_dispatch_dry_run" | "manual_recovery";
 
 export type SubmissionStatus =
   | "ready"
@@ -36,6 +40,34 @@ export type SubmissionStatus =
   | "blocked_unreachable"
   | "blocked_manifest_mismatch"
   | "unknown_upstream";
+
+export type UpdatePrStatus =
+  | "pr_created"
+  | "already_approved"
+  | "duplicate_open"
+  | "duplicate_closed"
+  | "blocked_dry_run_mode"
+  | "blocked_invalid_input"
+  | "blocked_untrusted_repository"
+  | "blocked_not_stable_release"
+  | "blocked_tag_changed"
+  | "blocked_unreachable"
+  | "blocked_missing_token"
+  | "blocked_token_identity"
+  | "blocked_excessive_token_scope"
+  | "blocked_token_permissions"
+  | "blocked_fork_missing"
+  | "blocked_fork_conflict"
+  | "blocked_fork_diverged"
+  | "blocked_missing_upstream_record"
+  | "blocked_upstream_record_changed"
+  | "blocked_stale_release"
+  | "blocked_upstream_moved"
+  | "blocked_branch_exists"
+  | "unknown_upstream"
+  | "unknown_fork_state"
+  | "ambiguous_write_state"
+  | "ambiguous_pr_state";
 
 export interface FetchResponseLike {
   ok: boolean;
@@ -52,6 +84,16 @@ export type FetchLike = (
   init: {
     method: "GET";
     headers: Record<string, string>;
+    signal?: AbortSignal;
+  },
+) => Promise<FetchResponseLike>;
+
+export type WriteFetchLike = (
+  url: string,
+  init: {
+    method: "GET" | "POST" | "PUT";
+    headers: Record<string, string>;
+    body?: string;
     signal?: AbortSignal;
   },
 ) => Promise<FetchResponseLike>;
@@ -114,6 +156,435 @@ export interface SubmissionPreparationResult {
     labels: string[];
     manualCategories: readonly string[];
   };
+}
+
+export interface UpdatePrResult {
+  status: UpdatePrStatus;
+  mode: WorkflowMode;
+  exitCode: 0 | 1;
+  reason: string;
+  resolved?: ResolvedRelease;
+  upstreamBaseSha?: string;
+  forkRepo?: string;
+  branchName?: string;
+  updatedCommitSha?: string;
+  previousCommit?: string;
+  previousTag?: string;
+  pullRequest?: {
+    number: number;
+    url: string;
+    title: string;
+    head: string;
+    base: string;
+    recoveredByReadback?: boolean;
+  };
+  duplicates?: DuplicateMatch[];
+  fallbackSubmissionUrl?: string;
+  setupInstructions?: string[];
+  prBody?: string;
+}
+
+export function compareStableVersions(a: string, b: string): number {
+  const parse = (v: string): [number, number, number] => {
+    const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(v);
+    if (!match) {
+      throw new Error(`Invalid stable SemVer version: ${sanitizeForDisplay(v)}`);
+    }
+    return [Number(match[1]), Number(match[2]), Number(match[3])];
+  };
+  const [aMaj, aMin, aPat] = parse(a);
+  const [bMaj, bMin, bPat] = parse(b);
+  if (aMaj !== bMaj) return aMaj > bMaj ? 1 : -1;
+  if (aMin !== bMin) return aMin > bMin ? 1 : -1;
+  if (aPat !== bPat) return aPat > bPat ? 1 : -1;
+  return 0;
+}
+
+export function buildUpdateBranchName(tag: string, commitSha: string): string {
+  const tagCheck = validateStableTag(tag);
+  if (!tagCheck.ok) throw new Error(tagCheck.reason);
+  const shaCheck = validateCommitSha(commitSha);
+  if (!shaCheck.ok) throw new Error(shaCheck.reason);
+  return `poolside/update-${tagCheck.tag}-${shaCheck.sha}`;
+}
+
+export function redactSecrets(
+  text: string,
+  secrets: readonly (string | undefined)[],
+): string {
+  let output = text;
+  for (const rawSecret of secrets) {
+    if (!rawSecret) continue;
+    const trimmed = rawSecret.trim();
+    if (trimmed.length < 4) continue;
+    const variants = new Set<string>([
+      trimmed,
+      encodeURIComponent(trimmed),
+      Buffer.from(trimmed, "utf8").toString("base64"),
+    ]);
+    for (const variant of variants) {
+      if (variant.length >= 4 && output.includes(variant)) {
+        output = output.split(variant).join("[REDACTED]");
+      }
+    }
+  }
+  return output;
+}
+
+export function validateOAuthScopesHeader(
+  headerValue: string | null,
+): { ok: true; scopes: string[] } | { ok: false; reason: string } {
+  if (headerValue === null) {
+    return {
+      ok: false,
+      reason: `GitHub API did not return an X-OAuth-Scopes header; refusing write because classic PAT "${REQUIRED_PAT_SCOPE}"-only scope cannot be verified.`,
+    };
+  }
+  const scopes = headerValue
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (scopes.length === 0) {
+    return {
+      ok: false,
+      reason: `PAT has no OAuth scopes; classic PAT with "${REQUIRED_PAT_SCOPE}" scope only is required.`,
+    };
+  }
+  const extraScopes = scopes.filter((s) => s !== REQUIRED_PAT_SCOPE);
+  if (extraScopes.length > 0) {
+    return {
+      ok: false,
+      reason: `PAT carries disallowed scope(s) (${extraScopes.join(", ")}); only classic PAT "${REQUIRED_PAT_SCOPE}" scope is permitted (no private or broader scopes).`,
+    };
+  }
+  if (!scopes.includes(REQUIRED_PAT_SCOPE)) {
+    return {
+      ok: false,
+      reason: `PAT is missing required "${REQUIRED_PAT_SCOPE}" scope.`,
+    };
+  }
+  return { ok: true, scopes };
+}
+
+function collectJsonDiffPaths(
+  before: unknown,
+  after: unknown,
+  prefix = "",
+  out: string[] = [],
+): string[] {
+  if (Object.is(before, after)) return out;
+  if (
+    typeof before !== "object" ||
+    before === null ||
+    typeof after !== "object" ||
+    after === null ||
+    Array.isArray(before) !== Array.isArray(after)
+  ) {
+    out.push(prefix || "<root>");
+    return out;
+  }
+  if (Array.isArray(before) && Array.isArray(after)) {
+    const maxLen = Math.max(before.length, after.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      collectJsonDiffPaths(before[i], after[i], `${prefix}[${i}]`, out);
+    }
+    return out;
+  }
+  const aObj = before as Record<string, unknown>;
+  const bObj = after as Record<string, unknown>;
+  const keys = new Set([...Object.keys(aObj), ...Object.keys(bObj)]);
+  for (const key of keys) {
+    const childPath = prefix ? `${prefix}.${key}` : key;
+    if (!(key in aObj) || !(key in bObj)) {
+      out.push(childPath);
+    } else {
+      collectJsonDiffPaths(aObj[key], bObj[key], childPath, out);
+    }
+  }
+  return out;
+}
+
+export function buildUpdatedRegistryRecord(
+  rawJsonText: string,
+  options: {
+    expectedRegistryId?: string;
+    expectedSourceRepo?: string;
+    tag: string;
+    commitSha: string;
+  },
+):
+  | {
+      ok: true;
+      updatedJson: string;
+      previousCommit: string;
+      previousTag?: string;
+      categories: string[];
+      changedPaths: string[];
+    }
+  | {
+      ok: false;
+      status:
+        | "already_approved"
+        | "blocked_tag_changed"
+        | "blocked_stale_release"
+        | "blocked_upstream_record_changed";
+      reason: string;
+      previousCommit?: string;
+      previousTag?: string;
+    } {
+  const expectedRegistryId = options.expectedRegistryId ?? DEFAULT_PLUGIN_REGISTRY_ID;
+  const expectedSourceRepo = options.expectedSourceRepo ?? DEFAULT_SOURCE_REPO;
+  const tagCheck = validateStableTag(options.tag);
+  if (!tagCheck.ok) {
+    return { ok: false, status: "blocked_upstream_record_changed", reason: tagCheck.reason };
+  }
+  const shaCheck = validateCommitSha(options.commitSha);
+  if (!shaCheck.ok) {
+    return { ok: false, status: "blocked_upstream_record_changed", reason: shaCheck.reason };
+  }
+
+  let parsedUnknown: unknown;
+  try {
+    parsedUnknown = JSON.parse(rawJsonText);
+  } catch {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: "Upstream registry record is not valid JSON.",
+    };
+  }
+  if (!parsedUnknown || typeof parsedUnknown !== "object" || Array.isArray(parsedUnknown)) {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: "Upstream registry record is not a JSON object.",
+    };
+  }
+  const record = parsedUnknown as Record<string, unknown>;
+
+  if (record.id !== expectedRegistryId) {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: `Upstream registry record id (${sanitizeForDisplay(String(record.id ?? ""))}) does not match "${expectedRegistryId}".`,
+    };
+  }
+
+  const expectedRemote = `https://github.com/${expectedSourceRepo}.git`;
+  const expectedRepoUrl = `https://github.com/${expectedSourceRepo}`;
+
+  const artifact = record.artifact;
+  if (!artifact || typeof artifact !== "object" || Array.isArray(artifact)) {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: "Upstream registry record is missing an artifact object.",
+    };
+  }
+  const artifactObj = artifact as Record<string, unknown>;
+  if (artifactObj.kind !== "git") {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: `Upstream registry record artifact.kind is "${sanitizeForDisplay(String(artifactObj.kind ?? ""))}", expected "git".`,
+    };
+  }
+  if (artifactObj.remote !== expectedRemote) {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: `Upstream registry record artifact.remote (${sanitizeForDisplay(String(artifactObj.remote ?? ""))}) does not match "${expectedRemote}".`,
+    };
+  }
+  if (typeof artifactObj.commit !== "string" || !COMMIT_SHA_RE.test(artifactObj.commit)) {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: "Upstream registry record artifact.commit is not a valid 40-character SHA.",
+    };
+  }
+  const previousCommit = artifactObj.commit;
+  const previousTag =
+    typeof artifactObj.tag === "string" && artifactObj.tag.length > 0
+      ? artifactObj.tag
+      : undefined;
+
+  const repository = record.repository;
+  if (!repository || typeof repository !== "object" || Array.isArray(repository)) {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: "Upstream registry record is missing a repository object.",
+    };
+  }
+  const repoObj = repository as Record<string, unknown>;
+  if (repoObj.url !== expectedRepoUrl) {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: `Upstream registry record repository.url (${sanitizeForDisplay(String(repoObj.url ?? ""))}) does not match "${expectedRepoUrl}".`,
+    };
+  }
+  if (typeof repoObj.commit !== "string" || repoObj.commit !== previousCommit) {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: "Upstream registry record repository.commit is missing or diverges from artifact.commit.",
+    };
+  }
+
+  if (
+    !Array.isArray(record.categories) ||
+    record.categories.length === 0 ||
+    !record.categories.every((c) => typeof c === "string" && c.trim().length > 0)
+  ) {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: "Upstream registry record categories must be a non-empty string array.",
+    };
+  }
+  const categories = [...(record.categories as string[])];
+
+  for (const dateKey of ["submittedAt", "publishedAt", "reviewedAt"] as const) {
+    if (typeof record[dateKey] !== "string" || !record[dateKey].trim()) {
+      return {
+        ok: false,
+        status: "blocked_upstream_record_changed",
+        reason: `Upstream registry record is missing required timestamp "${dateKey}".`,
+      };
+    }
+  }
+
+  if (previousCommit === shaCheck.sha) {
+    return {
+      ok: false,
+      status: "already_approved",
+      reason: `Commit ${shaCheck.sha} is already approved in upstream ${expectedRegistryId}${previousTag ? ` (${previousTag})` : ""}.`,
+      previousCommit,
+      previousTag,
+    };
+  }
+
+  if (previousTag !== undefined) {
+    if (previousTag === tagCheck.tag) {
+      return {
+        ok: false,
+        status: "blocked_tag_changed",
+        reason: `Tag ${tagCheck.tag} is already approved upstream at a different commit (${previousCommit} vs ${shaCheck.sha}).`,
+        previousCommit,
+        previousTag,
+      };
+    }
+    const prevTagCheck = validateStableTag(previousTag);
+    if (!prevTagCheck.ok) {
+      return {
+        ok: false,
+        status: "blocked_upstream_record_changed",
+        reason: `Upstream registry record artifact.tag ("${sanitizeForDisplay(previousTag)}") is not a strict stable SemVer tag; refusing automatic version comparison.`,
+        previousCommit,
+        previousTag,
+      };
+    }
+    if (compareStableVersions(tagCheck.version, prevTagCheck.version) <= 0) {
+      return {
+        ok: false,
+        status: "blocked_stale_release",
+        reason: `Release tag ${tagCheck.tag} is not newer than currently approved upstream tag ${previousTag} (${previousCommit}).`,
+        previousCommit,
+        previousTag,
+      };
+    }
+  }
+
+  const nextArtifact: Record<string, unknown> = {
+    ...artifactObj,
+    commit: shaCheck.sha,
+    tag: tagCheck.tag,
+  };
+  const nextRepository: Record<string, unknown> = {
+    ...repoObj,
+    commit: shaCheck.sha,
+  };
+  // Preserve every other field (id, categories, submittedAt, submittedBy, publishedAt, reviewedAt, review, listing, etc.) verbatim.
+  const nextRecord: Record<string, unknown> = {
+    ...record,
+    artifact: nextArtifact,
+    repository: nextRepository,
+  };
+
+  const allowedChanged = new Set(["artifact.commit", "artifact.tag", "repository.commit"]);
+  const changedPaths = collectJsonDiffPaths(record, nextRecord).sort();
+  if (
+    changedPaths.length === 0 ||
+    changedPaths.some((p) => !allowedChanged.has(p)) ||
+    !changedPaths.includes("artifact.commit") ||
+    !changedPaths.includes("artifact.tag") ||
+    !changedPaths.includes("repository.commit")
+  ) {
+    return {
+      ok: false,
+      status: "blocked_upstream_record_changed",
+      reason: `Refused update: unexpected diff paths (${changedPaths.join(", ") || "none"}).`,
+      previousCommit,
+      previousTag,
+    };
+  }
+
+  const updatedJson = `${JSON.stringify(nextRecord, null, 2)}\n`;
+  return {
+    ok: true,
+    updatedJson,
+    previousCommit,
+    previousTag,
+    categories,
+    changedPaths,
+  };
+}
+
+export function buildUpdatePullRequestBody(options: {
+  registryId?: string;
+  recordPath?: string;
+  sourceRepo?: string;
+  tag: string;
+  commitSha: string;
+  previousCommit: string;
+  previousTag?: string;
+  categories: readonly string[];
+  mode: WorkflowMode;
+}): string {
+  const registryId = options.registryId ?? DEFAULT_PLUGIN_REGISTRY_ID;
+  const recordPath = options.recordPath ?? DEFAULT_REGISTRY_RECORD_PATH;
+  const sourceRepo = options.sourceRepo ?? DEFAULT_SOURCE_REPO;
+  const fromLabel = options.previousTag
+    ? `\`${options.previousTag}\` (\`${options.previousCommit}\`)`
+    : `\`${options.previousCommit}\``;
+  const triggerLine =
+    options.mode === "manual_recovery"
+      ? "Opened by the maintainer's version-bound manual recovery workflow in `plaonn/paseo-poolside` after verifying the published stable release."
+      : "Opened automatically by the maintainer's release workflow in `plaonn/paseo-poolside` after published stable release verification passed (`npm run typecheck`, `npm test`).";
+
+  return [
+    `Proposes updating the existing Git plugin pin for \`${registryId}\` from ${fromLabel} to \`${options.tag}\` (\`${options.commitSha}\`).`,
+    "",
+    "### Release details",
+    "",
+    `- **Plugin ID:** \`${registryId}\``,
+    `- **Previous pinned commit:** \`${options.previousCommit}\`${options.previousTag ? ` (\`${options.previousTag}\`)` : ""}`,
+    `- **Proposed release tag:** \`${options.tag}\` (https://github.com/${sourceRepo}/releases/tag/${options.tag})`,
+    `- **Proposed exact commit:** \`${options.commitSha}\` (https://github.com/${sourceRepo}/tree/${options.commitSha})`,
+    `- **Source diff:** https://github.com/${sourceRepo}/compare/${options.previousCommit}...${options.commitSha}`,
+    `- **Preserved categories:** ${options.categories.map((c) => `\`${c}\``).join(", ")}`,
+    "",
+    "### Scope & review ownership",
+    "",
+    `- Only \`${recordPath}\` is modified (\`artifact.commit\`, \`artifact.tag\`, and \`repository.commit\`).`,
+    "- All other fields—including `categories`, `submittedAt`, `submittedBy`, `publishedAt`, and the existing `reviewedAt` and `review` metadata from the previously approved version—are left untouched.",
+    "- This PR is a maintainer update proposal, **not** an upstream review or approval. Upstream review, updating `review` / `reviewedAt`, and merge belong exclusively to the `getpaseo/plugins` reviewer under `REVIEW.md`.",
+    "",
+    `> ${triggerLine} Submitted for @plaonn.`,
+    "",
+  ].join("\n");
 }
 
 export function validateStableTag(
@@ -417,6 +888,291 @@ export class GitHubReadOnlyClient {
         return {
           ok: false,
           reason: `Upstream pagination exceeded safe page cap (${maxPages} pages) for ${initialPath}; refusing incomplete duplicate check.`,
+        };
+      }
+
+      const res = await this.getJson<unknown>(currentTarget);
+      if (!res.ok) {
+        return { ok: false, reason: res.reason };
+      }
+      if (!Array.isArray(res.data)) {
+        return {
+          ok: false,
+          reason: `Expected JSON array from ${initialPath}, got ${typeof res.data}.`,
+        };
+      }
+      items.push(...(res.data as T[]));
+
+      const next = parseNextLinkUrl(res.headers.get("link"), this.origin);
+      if (next.error) {
+        return { ok: false, reason: next.error };
+      }
+      currentTarget = next.nextUrl;
+    }
+
+    return { ok: true, items };
+  }
+}
+
+interface WriteHttpErrorResult {
+  ok: false;
+  status: number;
+  kind:
+    | "not_found"
+    | "http_error"
+    | "network_error"
+    | "malformed_json"
+    | "invalid_url"
+    | "disallowed_write";
+  reason: string;
+  timedOut?: boolean;
+  ambiguous: boolean;
+}
+
+export class GitHubPrWriteClient {
+  private readonly apiBaseUrl: URL;
+  private readonly token: string;
+  private readonly fetchImpl: WriteFetchLike;
+  private readonly timeoutMs: number;
+  private readonly allowedPostPaths: ReadonlySet<string>;
+  private readonly allowedPutPaths: ReadonlySet<string>;
+
+  constructor(options: {
+    token: string;
+    forkRepo: string;
+    upstreamRepo: string;
+    recordPath: string;
+    apiBase?: string;
+    fetchImpl?: WriteFetchLike;
+    timeoutMs?: number;
+  }) {
+    const trimmedToken = options.token.trim();
+    if (!trimmedToken) {
+      throw new Error("GitHubPrWriteClient requires a non-empty token.");
+    }
+    const forkCheck = validateRepoSlug(options.forkRepo);
+    if (!forkCheck.ok) throw new Error(forkCheck.reason);
+    const upstreamCheck = validateRepoSlug(options.upstreamRepo);
+    if (!upstreamCheck.ok) throw new Error(upstreamCheck.reason);
+    if (options.recordPath !== DEFAULT_REGISTRY_RECORD_PATH) {
+      throw new Error(
+        `Refused unexpected write path "${sanitizeForDisplay(options.recordPath)}"; only "${DEFAULT_REGISTRY_RECORD_PATH}" is allowed.`,
+      );
+    }
+    const apiBase = options.apiBase ?? DEFAULT_API_BASE;
+    this.apiBaseUrl = new URL(apiBase);
+    if (this.apiBaseUrl.protocol !== "https:") {
+      throw new Error(`GitHub API base URL must use https: ${sanitizeForDisplay(apiBase)}`);
+    }
+    this.token = trimmedToken;
+    this.fetchImpl =
+      options.fetchImpl ??
+      ((url, init) => fetch(url, init) as Promise<FetchResponseLike>);
+    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.allowedPostPaths = new Set([
+      `/repos/${forkCheck.full}/merge-upstream`,
+      `/repos/${forkCheck.full}/git/refs`,
+      `/repos/${upstreamCheck.full}/pulls`,
+    ]);
+    this.allowedPutPaths = new Set([
+      `/repos/${forkCheck.full}/contents/${options.recordPath}`,
+    ]);
+  }
+
+  get origin(): string {
+    return this.apiBaseUrl.origin;
+  }
+
+  private redact(text: string): string {
+    return redactSecrets(text, [this.token]);
+  }
+
+  async requestJson<T>(
+    method: "GET" | "POST" | "PUT",
+    pathOrUrl: string,
+    body?: Record<string, unknown>,
+  ): Promise<HttpJsonResult<T> | WriteHttpErrorResult> {
+    if (method !== "GET" && method !== "POST" && method !== "PUT") {
+      return {
+        ok: false,
+        status: 0,
+        kind: "disallowed_write",
+        reason: `Disallowed HTTP method "${sanitizeForDisplay(String(method))}".`,
+        ambiguous: false,
+      };
+    }
+
+    let targetUrl: URL;
+    try {
+      targetUrl = pathOrUrl.startsWith("https://")
+        ? new URL(pathOrUrl)
+        : new URL(pathOrUrl, this.apiBaseUrl);
+    } catch {
+      return {
+        ok: false,
+        status: 0,
+        kind: "invalid_url",
+        reason: "Constructed GitHub API URL was invalid.",
+        ambiguous: false,
+      };
+    }
+
+    if (targetUrl.origin !== this.apiBaseUrl.origin || targetUrl.protocol !== "https:") {
+      return {
+        ok: false,
+        status: 0,
+        kind: "invalid_url",
+        reason: `Refused request outside allowed GitHub API origin ${this.apiBaseUrl.origin}.`,
+        ambiguous: false,
+      };
+    }
+
+    if (method === "POST") {
+      if (targetUrl.search || !this.allowedPostPaths.has(targetUrl.pathname)) {
+        return {
+          ok: false,
+          status: 0,
+          kind: "disallowed_write",
+          reason: `Refused POST to non-allowlisted path ${targetUrl.pathname}.`,
+          ambiguous: false,
+        };
+      }
+    } else if (method === "PUT") {
+      if (targetUrl.search || !this.allowedPutPaths.has(targetUrl.pathname)) {
+        return {
+          ok: false,
+          status: 0,
+          kind: "disallowed_write",
+          reason: `Refused PUT to non-allowlisted path ${targetUrl.pathname}.`,
+          ambiguous: false,
+        };
+      }
+    }
+
+    const headers: Record<string, string> = {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "paseo-poolside-release-submission",
+      Authorization: `Bearer ${this.token}`,
+    };
+    let serializedBody: string | undefined;
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(body);
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+    timer.unref?.();
+
+    let response: FetchResponseLike;
+    let rawText: string;
+    try {
+      response = await this.fetchImpl(targetUrl.toString(), {
+        method,
+        headers,
+        ...(serializedBody !== undefined ? { body: serializedBody } : {}),
+        signal: controller.signal,
+      });
+
+      if (response.status === 404) {
+        return {
+          ok: false,
+          status: 404,
+          kind: "not_found",
+          reason: this.redact(`GitHub API returned 404 for ${targetUrl.pathname}.`),
+          ambiguous: false,
+        };
+      }
+
+      if (!response.ok) {
+        const remaining = response.headers.get("x-ratelimit-remaining");
+        const rateHint =
+          remaining === "0" || response.status === 429 ? " (rate limited)" : "";
+        return {
+          ok: false,
+          status: response.status,
+          kind: "http_error",
+          reason: this.redact(
+            `GitHub API returned HTTP ${response.status}${rateHint} for ${method} ${targetUrl.pathname}.`,
+          ),
+          ambiguous: response.status >= 500 || response.status === 408,
+        };
+      }
+
+      rawText = await response.text();
+    } catch (error) {
+      const message = timedOut
+        ? `Request timed out after ${this.timeoutMs}ms`
+        : error instanceof Error
+          ? error.message
+          : String(error);
+      return {
+        ok: false,
+        status: 0,
+        kind: "network_error",
+        reason: this.redact(
+          `Network request failed for ${method} ${targetUrl.pathname}: ${sanitizeForDisplay(message)}`,
+        ),
+        timedOut,
+        ambiguous: true,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+
+    try {
+      const data = JSON.parse(rawText) as T;
+      return { ok: true, status: response.status, data, headers: response.headers };
+    } catch {
+      return {
+        ok: false,
+        status: response.status,
+        kind: "malformed_json",
+        reason: this.redact(
+          `GitHub API returned malformed JSON for ${method} ${targetUrl.pathname}.`,
+        ),
+        ambiguous: method !== "GET",
+      };
+    }
+  }
+
+  getJson<T>(pathOrUrl: string): Promise<HttpJsonResult<T> | WriteHttpErrorResult> {
+    return this.requestJson<T>("GET", pathOrUrl);
+  }
+
+  postJson<T>(
+    path: string,
+    body: Record<string, unknown>,
+  ): Promise<HttpJsonResult<T> | WriteHttpErrorResult> {
+    return this.requestJson<T>("POST", path, body);
+  }
+
+  putJson<T>(
+    path: string,
+    body: Record<string, unknown>,
+  ): Promise<HttpJsonResult<T> | WriteHttpErrorResult> {
+    return this.requestJson<T>("PUT", path, body);
+  }
+
+  async getPaginatedArray<T>(
+    initialPath: string,
+    maxPages = MAX_UPSTREAM_PAGES,
+  ): Promise<{ ok: true; items: T[] } | { ok: false; reason: string }> {
+    const items: T[] = [];
+    let currentTarget: string | null = initialPath;
+    let pages = 0;
+
+    while (currentTarget !== null) {
+      pages += 1;
+      if (pages > maxPages) {
+        return {
+          ok: false,
+          reason: `Pagination exceeded safe page cap (${maxPages} pages) for ${initialPath}; refusing incomplete check.`,
         };
       }
 
@@ -845,9 +1601,11 @@ interface RawGitHubPull {
   body?: unknown;
   state?: unknown;
   html_url?: unknown;
-  head?: { ref?: unknown } | null;
+  head?: { ref?: unknown; sha?: unknown } | null;
+  base?: { ref?: unknown } | null;
   labels?: unknown;
   user?: { login?: unknown } | null;
+  merged_at?: unknown;
 }
 
 function extractLabelNames(rawLabels: unknown): string[] {
@@ -1327,7 +2085,9 @@ export function renderStepSummary(result: SubmissionPreparationResult): string {
   const modeLabel =
     result.mode === "workflow_dispatch_dry_run"
       ? "Dry-run (`workflow_dispatch`)"
-      : "Release published (`release`)";
+      : result.mode === "manual_recovery"
+        ? "Manual version-bound recovery (`workflow_dispatch`)"
+        : "Release published (`release`)";
 
   const lines: string[] = [
     "## Paseo Registry Submission Check",
@@ -1401,6 +2161,1264 @@ export function renderStepSummary(result: SubmissionPreparationResult): string {
   return lines.join("\n");
 }
 
+function encodeRefPath(refPath: string): string {
+  return refPath
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+function buildFallbackManualSubmissionUrl(
+  sourceRepo: string,
+  tag: string,
+  commitSha: string,
+  upstreamRepo = DEFAULT_UPSTREAM_REPO,
+): string | undefined {
+  try {
+    const urls = buildSourceUrls(sourceRepo, tag, commitSha);
+    return buildSubmissionIssueUrl({
+      upstreamRepo,
+      template: DEFAULT_TEMPLATE_NAME,
+      labels: ["submission"],
+      title: DEFAULT_PLUGIN_TITLE,
+      sourceUrl: urls.commitSourceUrl,
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+function defaultSetupInstructions(forkRepo: string, upstreamRepo: string): string[] {
+  return [
+    `Create a public fork of ${upstreamRepo} at ${forkRepo} (keeping main clean and tracking ${upstreamRepo}:main).`,
+    `Create a classic GitHub PAT with ONLY the "${REQUIRED_PAT_SCOPE}" scope (no private "repo", "workflow", "delete_repo", or org/admin scopes). Note: GitHub classic PAT "${REQUIRED_PAT_SCOPE}" grants write access across all public repositories owned by the token account.`,
+    `Store that token in repository Actions secret "${DEFAULT_PR_TOKEN_ENV}" on ${DEFAULT_SOURCE_REPO}.`,
+    "Until setup is complete, use the prefilled manual submission link fallback below (tick Sidebar and Utils manually before clicking Create).",
+  ];
+}
+
+function extractExactRefFromLookup(
+  data: unknown,
+  expectedFullRef: string,
+): { found: true; sha: string; objectType: string } | { found: false } | { error: string } {
+  const matchEntry = (entry: unknown) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+    const obj = entry as { ref?: unknown; object?: { type?: unknown; sha?: unknown } };
+    if (obj.ref !== expectedFullRef) return null;
+    if (typeof obj.object?.sha !== "string" || !COMMIT_SHA_RE.test(obj.object.sha)) {
+      return { error: `Git ref ${expectedFullRef} returned an invalid object SHA.` };
+    }
+    return {
+      found: true as const,
+      sha: obj.object.sha,
+      objectType: typeof obj.object.type === "string" ? obj.object.type : "unknown",
+    };
+  };
+
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      const matched = matchEntry(item);
+      if (matched) return matched;
+    }
+    return { found: false };
+  }
+  const matched = matchEntry(data);
+  if (matched) return matched;
+  return { found: false };
+}
+
+export async function openUpstreamUpdatePr(options: {
+  mode: WorkflowMode;
+  sourceRepo: string;
+  expectedSourceRepo?: string;
+  upstreamRepo?: string;
+  forkRepo?: string;
+  recordPath?: string;
+  registryId?: string;
+  pluginTitle?: string;
+  tag: string;
+  expectedCommit: string;
+  eventName?: string;
+  eventRef?: string;
+  eventSha?: string;
+  confirmOpenPr?: string;
+  readToken?: string;
+  prToken?: string;
+  apiBase?: string;
+  fetchImpl?: WriteFetchLike;
+  timeoutMs?: number;
+  maxUpstreamPages?: number;
+}): Promise<UpdatePrResult> {
+  const expectedSourceRepo = options.expectedSourceRepo ?? DEFAULT_SOURCE_REPO;
+  const upstreamRepo = options.upstreamRepo ?? DEFAULT_UPSTREAM_REPO;
+  const forkRepo = options.forkRepo ?? DEFAULT_FORK_REPO;
+  const recordPath = options.recordPath ?? DEFAULT_REGISTRY_RECORD_PATH;
+  const registryId = options.registryId ?? DEFAULT_PLUGIN_REGISTRY_ID;
+  const pluginTitle = options.pluginTitle ?? DEFAULT_PLUGIN_TITLE;
+  const maxPages = options.maxUpstreamPages ?? MAX_UPSTREAM_PAGES;
+  const secretsToRedact = [options.prToken, options.readToken];
+
+  const finish = (res: UpdatePrResult): UpdatePrResult => ({
+    ...res,
+    reason: redactSecrets(res.reason, secretsToRedact),
+    ...(res.prBody ? { prBody: redactSecrets(res.prBody, secretsToRedact) } : {}),
+  });
+
+  // 1. Strict mode gate: dry-run workflow_dispatch MUST NEVER write.
+  if (options.mode === "workflow_dispatch_dry_run") {
+    return finish({
+      status: "blocked_dry_run_mode",
+      mode: options.mode,
+      exitCode: 1,
+      reason:
+        "Refused write in workflow_dispatch_dry_run mode. Dry-run verification is strictly nonwriting.",
+    });
+  }
+
+  // 2. Canonical repository, destination, path, tag, and commit validation before ANY network call.
+  const sourceCheck = validateRepoSlug(options.sourceRepo);
+  if (!sourceCheck.ok) {
+    return finish({
+      status: "blocked_invalid_input",
+      mode: options.mode,
+      exitCode: 1,
+      reason: sourceCheck.reason,
+    });
+  }
+  if (sourceCheck.full.toLowerCase() !== expectedSourceRepo.toLowerCase()) {
+    return finish({
+      status: "blocked_untrusted_repository",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Repository "${sourceCheck.full}" does not match canonical repository "${expectedSourceRepo}" (forks are blocked).`,
+    });
+  }
+
+  const upstreamCheck = validateRepoSlug(upstreamRepo);
+  if (!upstreamCheck.ok) {
+    return finish({
+      status: "blocked_invalid_input",
+      mode: options.mode,
+      exitCode: 1,
+      reason: upstreamCheck.reason,
+    });
+  }
+  const forkCheck = validateRepoSlug(forkRepo);
+  if (!forkCheck.ok) {
+    return finish({
+      status: "blocked_invalid_input",
+      mode: options.mode,
+      exitCode: 1,
+      reason: forkCheck.reason,
+    });
+  }
+  if (recordPath !== DEFAULT_REGISTRY_RECORD_PATH) {
+    return finish({
+      status: "blocked_invalid_input",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Refused write path "${sanitizeForDisplay(recordPath)}"; only "${DEFAULT_REGISTRY_RECORD_PATH}" is allowed.`,
+    });
+  }
+
+  const tagCheck = validateStableTag(options.tag);
+  if (!tagCheck.ok) {
+    return finish({
+      status: "blocked_not_stable_release",
+      mode: options.mode,
+      exitCode: 1,
+      reason: tagCheck.reason,
+    });
+  }
+  const commitCheck = validateCommitSha(options.expectedCommit);
+  if (!commitCheck.ok) {
+    return finish({
+      status: "blocked_invalid_input",
+      mode: options.mode,
+      exitCode: 1,
+      reason: commitCheck.reason,
+    });
+  }
+
+  if (options.mode === "manual_recovery") {
+    const expectedConfirm = `open-pr:${tagCheck.tag}`;
+    if (options.confirmOpenPr !== expectedConfirm) {
+      return finish({
+        status: "blocked_invalid_input",
+        mode: options.mode,
+        exitCode: 1,
+        reason: `Manual recovery requires exact confirmation "${expectedConfirm}".`,
+      });
+    }
+  }
+
+  const fallbackSubmissionUrl = buildFallbackManualSubmissionUrl(
+    sourceCheck.full,
+    tagCheck.tag,
+    commitCheck.sha,
+    upstreamCheck.full,
+  );
+  const branchName = buildUpdateBranchName(tagCheck.tag, commitCheck.sha);
+
+  // 3. Token presence gate: missing secret fails closed with ZERO network calls + fallback link/instructions.
+  const prToken = options.prToken?.trim() ?? "";
+  if (!prToken) {
+    return finish({
+      status: "blocked_missing_token",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Secret "${DEFAULT_PR_TOKEN_ENV}" is not configured; automated upstream PR creation is skipped fail-closed. Use the manual submission fallback link or complete initial setup.`,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+      setupInstructions: defaultSetupInstructions(forkCheck.full, upstreamCheck.full),
+    });
+  }
+
+  // Construct separate read-only client and allowlisted write client.
+  const readFetch: FetchLike | undefined = options.fetchImpl
+    ? (url, init) => options.fetchImpl!(url, init)
+    : undefined;
+  const readClient = new GitHubReadOnlyClient({
+    apiBase: options.apiBase,
+    token: options.readToken,
+    fetchImpl: readFetch,
+    timeoutMs: options.timeoutMs,
+  });
+  const writeClient = new GitHubPrWriteClient({
+    token: prToken,
+    forkRepo: forkCheck.full,
+    upstreamRepo: upstreamCheck.full,
+    recordPath,
+    apiBase: options.apiBase,
+    fetchImpl: options.fetchImpl,
+    timeoutMs: options.timeoutMs,
+  });
+
+  // 4. Re-verify published stable release & tag stability on source repo (read-only).
+  const resolvedResult = await resolveStableRelease({
+    client: readClient,
+    sourceRepo: sourceCheck.full,
+    expectedSourceRepo,
+    tag: tagCheck.tag,
+    eventName: options.eventName,
+    eventRef: options.eventRef,
+    eventSha: options.eventSha,
+    expectedCommit: commitCheck.sha,
+  });
+  if (!resolvedResult.ok || !resolvedResult.resolved) {
+    return finish({
+      status:
+        resolvedResult.status === "resolved" ? "blocked_unreachable" : resolvedResult.status,
+      mode: options.mode,
+      exitCode: 1,
+      reason: resolvedResult.reason,
+      forkRepo: forkCheck.full,
+      branchName,
+    });
+  }
+  const resolved = resolvedResult.resolved;
+
+  // 5. Verify PAT actor identity and classic public_repo-only OAuth scope (read-only GET /user).
+  const userRes = await writeClient.getJson<{ login?: unknown }>("/user");
+  if (!userRes.ok) {
+    return finish({
+      status:
+        userRes.status === 401 || userRes.status === 403
+          ? "blocked_token_permissions"
+          : "unknown_fork_state",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Unable to verify ${DEFAULT_PR_TOKEN_ENV} identity via /user: ${userRes.reason}`,
+      resolved,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+  const actorLogin = typeof userRes.data.login === "string" ? userRes.data.login : "";
+  if (actorLogin.toLowerCase() !== forkCheck.owner.toLowerCase()) {
+    return finish({
+      status: "blocked_token_identity",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `${DEFAULT_PR_TOKEN_ENV} authenticated as "${sanitizeForDisplay(actorLogin || "unknown")}", expected "${forkCheck.owner}".`,
+      resolved,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+  const scopeCheck = validateOAuthScopesHeader(userRes.headers.get("x-oauth-scopes"));
+  if (!scopeCheck.ok) {
+    return finish({
+      status: "blocked_excessive_token_scope",
+      mode: options.mode,
+      exitCode: 1,
+      reason: scopeCheck.reason,
+      resolved,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+      setupInstructions: defaultSetupInstructions(forkCheck.full, upstreamCheck.full),
+    });
+  }
+
+  // 6. Verify dedicated fork exists, is public, is a fork of official upstream, and grants push access.
+  const forkRepoRes = await writeClient.getJson<{
+    full_name?: unknown;
+    private?: unknown;
+    fork?: unknown;
+    default_branch?: unknown;
+    parent?: { full_name?: unknown } | null;
+    source?: { full_name?: unknown } | null;
+    permissions?: { push?: unknown } | null;
+  }>(`/repos/${forkCheck.full}`);
+  if (!forkRepoRes.ok) {
+    if (forkRepoRes.kind === "not_found") {
+      return finish({
+        status: "blocked_fork_missing",
+        mode: options.mode,
+        exitCode: 1,
+        reason: `Dedicated fork ${forkCheck.full} does not exist yet (HTTP 404). Create the public fork of ${upstreamCheck.full} first or use the manual submission link fallback.`,
+        resolved,
+        forkRepo: forkCheck.full,
+        branchName,
+        fallbackSubmissionUrl,
+        setupInstructions: defaultSetupInstructions(forkCheck.full, upstreamCheck.full),
+      });
+    }
+    return finish({
+      status:
+        forkRepoRes.status === 401 || forkRepoRes.status === 403
+          ? "blocked_token_permissions"
+          : "unknown_fork_state",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Unable to verify fork ${forkCheck.full}: ${forkRepoRes.reason}`,
+      resolved,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+  const parentName =
+    typeof forkRepoRes.data.parent?.full_name === "string"
+      ? forkRepoRes.data.parent.full_name
+      : "";
+  const sourceName =
+    typeof forkRepoRes.data.source?.full_name === "string"
+      ? forkRepoRes.data.source.full_name
+      : "";
+  if (
+    forkRepoRes.data.private !== false ||
+    forkRepoRes.data.fork !== true ||
+    parentName.toLowerCase() !== upstreamCheck.full.toLowerCase() ||
+    (sourceName && sourceName.toLowerCase() !== upstreamCheck.full.toLowerCase()) ||
+    forkRepoRes.data.default_branch !== DEFAULT_UPSTREAM_BASE_BRANCH
+  ) {
+    return finish({
+      status: "blocked_fork_conflict",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Repository ${forkCheck.full} is not a clean public fork of ${upstreamCheck.full} (branch "${DEFAULT_UPSTREAM_BASE_BRANCH}"); refusing to write.`,
+      resolved,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+      setupInstructions: defaultSetupInstructions(forkCheck.full, upstreamCheck.full),
+    });
+  }
+  if (forkRepoRes.data.permissions?.push !== true) {
+    return finish({
+      status: "blocked_token_permissions",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `${DEFAULT_PR_TOKEN_ENV} does not report push permission on ${forkCheck.full}.`,
+      resolved,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+
+  // 7. Verify official upstream repo & exact main base SHA.
+  const upstreamRepoRes = await readClient.getJson<{
+    full_name?: unknown;
+    private?: unknown;
+    default_branch?: unknown;
+  }>(`/repos/${upstreamCheck.full}`);
+  if (!upstreamRepoRes.ok) {
+    return finish({
+      status: "unknown_upstream",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Unable to verify upstream repository ${upstreamCheck.full}: ${upstreamRepoRes.reason}`,
+      resolved,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+  if (
+    upstreamRepoRes.data.private !== false ||
+    upstreamRepoRes.data.default_branch !== DEFAULT_UPSTREAM_BASE_BRANCH
+  ) {
+    return finish({
+      status: "unknown_upstream",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Upstream repository ${upstreamCheck.full} is not confirmed public with default branch "${DEFAULT_UPSTREAM_BASE_BRANCH}".`,
+      resolved,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+
+  const upstreamMainRefRes = await readClient.getJson<unknown>(
+    `/repos/${upstreamCheck.full}/git/ref/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}`,
+  );
+  if (!upstreamMainRefRes.ok) {
+    return finish({
+      status: "unknown_upstream",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Unable to resolve ${upstreamCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH}: ${upstreamMainRefRes.reason}`,
+      resolved,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+  const upstreamMainRef = extractExactRefFromLookup(
+    upstreamMainRefRes.data,
+    `refs/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}`,
+  );
+  if ("error" in upstreamMainRef || !upstreamMainRef.found) {
+    return finish({
+      status: "unknown_upstream",
+      mode: options.mode,
+      exitCode: 1,
+      reason:
+        "error" in upstreamMainRef
+          ? upstreamMainRef.error
+          : `Could not locate exact refs/heads/${DEFAULT_UPSTREAM_BASE_BRANCH} on ${upstreamCheck.full}.`,
+      resolved,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+  const upstreamBaseSha = upstreamMainRef.sha;
+
+  // 8. Read exact existing registry record at upstreamBaseSha and prepare exact minimal JSON update.
+  const recordRes = await readClient.getJson<{
+    sha?: unknown;
+    path?: unknown;
+    encoding?: unknown;
+    content?: unknown;
+  }>(`/repos/${upstreamCheck.full}/contents/${recordPath}?ref=${upstreamBaseSha}`);
+  if (!recordRes.ok) {
+    if (recordRes.kind === "not_found") {
+      return finish({
+        status: "blocked_missing_upstream_record",
+        mode: options.mode,
+        exitCode: 1,
+        reason: `Existing registry record ${upstreamCheck.full}/${recordPath} was not found at ${upstreamBaseSha}; direct update PR automation only updates existing approved records.`,
+        resolved,
+        upstreamBaseSha,
+        forkRepo: forkCheck.full,
+        branchName,
+        fallbackSubmissionUrl,
+      });
+    }
+    return finish({
+      status: "unknown_upstream",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Failed to read ${upstreamCheck.full}/${recordPath} at ${upstreamBaseSha}: ${recordRes.reason}`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+
+  const originalBlobSha =
+    typeof recordRes.data.sha === "string" && COMMIT_SHA_RE.test(recordRes.data.sha)
+      ? recordRes.data.sha
+      : "";
+  if (
+    !originalBlobSha ||
+    recordRes.data.path !== recordPath ||
+    recordRes.data.encoding !== "base64" ||
+    typeof recordRes.data.content !== "string"
+  ) {
+    return finish({
+      status: "blocked_upstream_record_changed",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Upstream contents payload for ${recordPath} at ${upstreamBaseSha} was malformed or missing exact blob SHA.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+
+  let decodedRecordText: string;
+  try {
+    decodedRecordText = Buffer.from(
+      recordRes.data.content.replace(/\s+/g, ""),
+      "base64",
+    ).toString("utf8");
+  } catch {
+    return finish({
+      status: "blocked_upstream_record_changed",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Failed to base64-decode ${recordPath} from upstream ${upstreamBaseSha}.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+
+  const recordUpdate = buildUpdatedRegistryRecord(decodedRecordText, {
+    expectedRegistryId: registryId,
+    expectedSourceRepo: sourceCheck.full,
+    tag: resolved.tag,
+    commitSha: resolved.commitSha,
+  });
+  if (!recordUpdate.ok) {
+    return finish({
+      status: recordUpdate.status,
+      mode: options.mode,
+      exitCode: recordUpdate.status === "already_approved" ? 0 : 1,
+      reason: recordUpdate.reason,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      previousCommit: recordUpdate.previousCommit,
+      previousTag: recordUpdate.previousTag,
+      ...(recordUpdate.status !== "already_approved" ? { fallbackSubmissionUrl } : {}),
+    });
+  }
+
+  // 9. Duplicate & collision guards: open issues, open PRs, exact-head open/closed/reopened PRs, commit-SHA closed/open PRs, existing fork branch.
+  const openIssuesRes = await readClient.getPaginatedArray<RawGitHubIssue>(
+    `/repos/${upstreamCheck.full}/issues?state=open&per_page=100`,
+    maxPages,
+  );
+  if (!openIssuesRes.ok) {
+    return finish({
+      status: "unknown_upstream",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Failed to inspect open issues on ${upstreamCheck.full}: ${openIssuesRes.reason}`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+
+  const openPullsRes = await readClient.getPaginatedArray<RawGitHubPull>(
+    `/repos/${upstreamCheck.full}/pulls?state=open&per_page=100`,
+    maxPages,
+  );
+  if (!openPullsRes.ok) {
+    return finish({
+      status: "unknown_upstream",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Failed to inspect open pull requests on ${upstreamCheck.full}: ${openPullsRes.reason}`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+
+  const openDupes = findDuplicateSubmissions({
+    openIssues: openIssuesRes.items,
+    openPulls: openPullsRes.items,
+    sourceRepo: sourceCheck.full,
+    registryId,
+    recordPath,
+    pluginTitle,
+    commitSha: resolved.commitSha,
+    ownerLogin: sourceCheck.owner,
+  });
+  if (!openDupes.ok) {
+    return finish({
+      status: "unknown_upstream",
+      mode: options.mode,
+      exitCode: 1,
+      reason: openDupes.reason,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+  if (openDupes.matches.length > 0) {
+    return finish({
+      status: "duplicate_open",
+      mode: options.mode,
+      exitCode: 0,
+      reason: `Found ${openDupes.matches.length} open Poolside submission issue/PR on ${upstreamCheck.full}; refusing to open a duplicate PR.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      previousCommit: recordUpdate.previousCommit,
+      previousTag: recordUpdate.previousTag,
+      duplicates: openDupes.matches,
+    });
+  }
+
+  // Exact head collision check across ALL states (open, closed, merged, reopened).
+  const headQuery = encodeURIComponent(`${forkCheck.owner}:${branchName}`);
+  const exactHeadPullsRes = await readClient.getPaginatedArray<RawGitHubPull>(
+    `/repos/${upstreamCheck.full}/pulls?state=all&head=${headQuery}&per_page=100`,
+    maxPages,
+  );
+  if (!exactHeadPullsRes.ok) {
+    return finish({
+      status: "unknown_upstream",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Failed to inspect existing PRs for head ${forkCheck.owner}:${branchName}: ${exactHeadPullsRes.reason}`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+  if (exactHeadPullsRes.items.length > 0) {
+    const matches: DuplicateMatch[] = [];
+    let anyOpen = false;
+    for (const pr of exactHeadPullsRes.items) {
+      if (
+        typeof pr.number !== "number" ||
+        typeof pr.title !== "string" ||
+        typeof pr.html_url !== "string"
+      ) {
+        return finish({
+          status: "unknown_upstream",
+          mode: options.mode,
+          exitCode: 1,
+          reason: "Upstream exact-head pulls API returned an unexpected item shape.",
+          resolved,
+          upstreamBaseSha,
+          forkRepo: forkCheck.full,
+          branchName,
+          fallbackSubmissionUrl,
+        });
+      }
+      const isOpen = pr.state === "open";
+      if (isOpen) anyOpen = true;
+      matches.push({
+        kind: "pull_request",
+        number: pr.number,
+        title: pr.title.trim(),
+        url: pr.html_url,
+        matchedBy: [isOpen ? "exact_head_open" : "exact_head_closed"],
+      });
+    }
+    return finish({
+      status: anyOpen ? "duplicate_open" : "duplicate_closed",
+      mode: options.mode,
+      exitCode: anyOpen ? 0 : 1,
+      reason: anyOpen
+        ? `An open PR already exists for deterministic branch ${forkCheck.owner}:${branchName}.`
+        : `A closed/merged PR already exists for deterministic branch ${forkCheck.owner}:${branchName}; refusing to recreate or reopen automatically.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      previousCommit: recordUpdate.previousCommit,
+      previousTag: recordUpdate.previousTag,
+      duplicates: matches,
+    });
+  }
+
+  // Exact commit SHA search across ALL upstream PRs (open, closed, merged, reopened).
+  const searchQuery = encodeURIComponent(
+    `repo:${upstreamCheck.full} is:pr "${resolved.commitSha}"`,
+  );
+  const shaSearchRes = await readClient.getJson<{
+    incomplete_results?: unknown;
+    items?: unknown;
+  }>(`/search/issues?q=${searchQuery}&per_page=30`);
+  if (
+    !shaSearchRes.ok ||
+    shaSearchRes.data.incomplete_results !== false ||
+    !Array.isArray(shaSearchRes.data.items)
+  ) {
+    return finish({
+      status: "unknown_upstream",
+      mode: options.mode,
+      exitCode: 1,
+      reason: !shaSearchRes.ok
+        ? `Failed to search upstream PR history for commit ${resolved.commitSha}: ${shaSearchRes.reason}`
+        : `Upstream PR history search for commit ${resolved.commitSha} returned incomplete or malformed results; failing closed.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+  if (shaSearchRes.data.items.length > 0) {
+    const shaMatches: DuplicateMatch[] = [];
+    let anyOpen = false;
+    for (const rawItem of shaSearchRes.data.items) {
+      const item = rawItem as RawGitHubIssue;
+      if (
+        !item ||
+        typeof item !== "object" ||
+        typeof item.number !== "number" ||
+        typeof item.title !== "string" ||
+        typeof item.html_url !== "string"
+      ) {
+        return finish({
+          status: "unknown_upstream",
+          mode: options.mode,
+          exitCode: 1,
+          reason: "Upstream PR search API returned an unexpected item shape.",
+          resolved,
+          upstreamBaseSha,
+          forkRepo: forkCheck.full,
+          branchName,
+          fallbackSubmissionUrl,
+        });
+      }
+      const isOpen = item.state === "open";
+      if (isOpen) anyOpen = true;
+      shaMatches.push({
+        kind: "pull_request",
+        number: item.number,
+        title: item.title.trim(),
+        url: item.html_url,
+        matchedBy: [isOpen ? "commit_sha_pr_open" : "commit_sha_pr_closed"],
+      });
+    }
+    return finish({
+      status: anyOpen ? "duplicate_open" : "duplicate_closed",
+      mode: options.mode,
+      exitCode: anyOpen ? 0 : 1,
+      reason: anyOpen
+        ? `An open upstream PR already references commit ${resolved.commitSha}.`
+        : `A closed/merged upstream PR already references commit ${resolved.commitSha}; refusing to open a duplicate PR.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      previousCommit: recordUpdate.previousCommit,
+      previousTag: recordUpdate.previousTag,
+      duplicates: shaMatches,
+    });
+  }
+
+  // Check remote branch does NOT already exist on fork (no force-push, no overwrite).
+  const existingBranchRes = await writeClient.getJson<unknown>(
+    `/repos/${forkCheck.full}/git/ref/heads/${encodeRefPath(branchName)}`,
+  );
+  if (existingBranchRes.ok) {
+    const branchMatch = extractExactRefFromLookup(
+      existingBranchRes.data,
+      `refs/heads/${branchName}`,
+    );
+    if ("error" in branchMatch) {
+      return finish({
+        status: "unknown_fork_state",
+        mode: options.mode,
+        exitCode: 1,
+        reason: branchMatch.error,
+        resolved,
+        upstreamBaseSha,
+        forkRepo: forkCheck.full,
+        branchName,
+        fallbackSubmissionUrl,
+      });
+    }
+    if (branchMatch.found) {
+      return finish({
+        status: "blocked_branch_exists",
+        mode: options.mode,
+        exitCode: 1,
+        reason: `Remote branch ${forkCheck.full}:${branchName} already exists at ${branchMatch.sha}; refusing to force-push or reuse existing branch.`,
+        resolved,
+        upstreamBaseSha,
+        forkRepo: forkCheck.full,
+        branchName,
+        previousCommit: recordUpdate.previousCommit,
+        previousTag: recordUpdate.previousTag,
+      });
+    }
+  } else if (existingBranchRes.kind !== "not_found") {
+    return finish({
+      status: "unknown_fork_state",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Unable to verify whether ${forkCheck.full}:${branchName} exists: ${existingBranchRes.reason}`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+
+  // 10. Verify fork main has upstreamBaseSha (fast-forward via merge-upstream ONLY if behind; never force-sync).
+  const forkMainRes = await writeClient.getJson<unknown>(
+    `/repos/${forkCheck.full}/git/ref/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}`,
+  );
+  if (!forkMainRes.ok) {
+    return finish({
+      status: "unknown_fork_state",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Unable to read ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH}: ${forkMainRes.reason}`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+  const forkMainRef = extractExactRefFromLookup(
+    forkMainRes.data,
+    `refs/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}`,
+  );
+  if ("error" in forkMainRef || !forkMainRef.found) {
+    return finish({
+      status: "unknown_fork_state",
+      mode: options.mode,
+      exitCode: 1,
+      reason:
+        "error" in forkMainRef
+          ? forkMainRef.error
+          : `Fork ${forkCheck.full} is missing refs/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      fallbackSubmissionUrl,
+    });
+  }
+
+  if (forkMainRef.sha !== upstreamBaseSha) {
+    const syncRes = await writeClient.postJson<{ merge_type?: unknown }>(
+      `/repos/${forkCheck.full}/merge-upstream`,
+      { branch: DEFAULT_UPSTREAM_BASE_BRANCH },
+    );
+    if (!syncRes.ok) {
+      return finish({
+        status: syncRes.status === 409 ? "blocked_fork_diverged" : "ambiguous_write_state",
+        mode: options.mode,
+        exitCode: 1,
+        reason:
+          syncRes.status === 409
+            ? `Fork ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} has diverged from ${upstreamCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} (HTTP 409); refusing to force-sync.`
+            : `Failed to sync ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} with upstream: ${syncRes.reason}`,
+        resolved,
+        upstreamBaseSha,
+        forkRepo: forkCheck.full,
+        branchName,
+        fallbackSubmissionUrl,
+      });
+    }
+    const recheckForkMainRes = await writeClient.getJson<unknown>(
+      `/repos/${forkCheck.full}/git/ref/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}`,
+    );
+    if (!recheckForkMainRes.ok) {
+      return finish({
+        status: "unknown_fork_state",
+        mode: options.mode,
+        exitCode: 1,
+        reason: `Unable to re-read ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} after merge-upstream: ${recheckForkMainRes.reason}`,
+        resolved,
+        upstreamBaseSha,
+        forkRepo: forkCheck.full,
+        branchName,
+        fallbackSubmissionUrl,
+      });
+    }
+    const recheckForkMain = extractExactRefFromLookup(
+      recheckForkMainRes.data,
+      `refs/heads/${DEFAULT_UPSTREAM_BASE_BRANCH}`,
+    );
+    if ("error" in recheckForkMain || !recheckForkMain.found) {
+      return finish({
+        status: "unknown_fork_state",
+        mode: options.mode,
+        exitCode: 1,
+        reason: `Fork ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} ref could not be verified after sync.`,
+        resolved,
+        upstreamBaseSha,
+        forkRepo: forkCheck.full,
+        branchName,
+        fallbackSubmissionUrl,
+      });
+    }
+    if (recheckForkMain.sha !== upstreamBaseSha) {
+      return finish({
+        status: "blocked_upstream_moved",
+        mode: options.mode,
+        exitCode: 1,
+        reason: `Fork ${forkCheck.full}:${DEFAULT_UPSTREAM_BASE_BRANCH} synced to ${recheckForkMain.sha}, which does not match verified upstream base ${upstreamBaseSha} (upstream moved or diverged); failing closed without retry.`,
+        resolved,
+        upstreamBaseSha,
+        forkRepo: forkCheck.full,
+        branchName,
+        fallbackSubmissionUrl,
+      });
+    }
+  }
+
+  // 11. Create exact deterministic branch on fork (POST only; never force-push, never retry).
+  const createRefRes = await writeClient.postJson<{
+    ref?: unknown;
+    object?: { sha?: unknown };
+  }>(`/repos/${forkCheck.full}/git/refs`, {
+    ref: `refs/heads/${branchName}`,
+    sha: upstreamBaseSha,
+  });
+  if (!createRefRes.ok) {
+    if (createRefRes.status === 422) {
+      return finish({
+        status: "blocked_branch_exists",
+        mode: options.mode,
+        exitCode: 1,
+        reason: `Branch creation rejected (HTTP 422) for ${forkCheck.full}:${branchName}; refusing to overwrite or retry.`,
+        resolved,
+        upstreamBaseSha,
+        forkRepo: forkCheck.full,
+        branchName,
+      });
+    }
+    // Read-only diagnostic readback without retrying or proceeding.
+    const diagBranchRes = await writeClient.getJson<unknown>(
+      `/repos/${forkCheck.full}/git/ref/heads/${encodeRefPath(branchName)}`,
+    );
+    const diagNote = diagBranchRes.ok
+      ? " Diagnostic readback observed the branch ref on fork; inspect manually before retrying."
+      : " Diagnostic readback did not confirm the branch ref.";
+    return finish({
+      status: "ambiguous_write_state",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Branch creation failed ambiguously for ${forkCheck.full}:${branchName}: ${createRefRes.reason}.${diagNote} No retry and no PR creation were attempted.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+    });
+  }
+  if (
+    createRefRes.data.ref !== `refs/heads/${branchName}` ||
+    createRefRes.data.object?.sha !== upstreamBaseSha
+  ) {
+    return finish({
+      status: "ambiguous_write_state",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Branch creation response did not confirm exact refs/heads/${branchName} at ${upstreamBaseSha}; stopping without committing or opening a PR.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+    });
+  }
+
+  // 12. Commit exact single-file update to plugins/plaonn/poolside.json on the new branch (PUT only, exact blob SHA).
+  const commitMessage = `Update ${registryId} to ${resolved.tag}`;
+  const updateFileRes = await writeClient.putJson<{
+    content?: { path?: unknown; sha?: unknown };
+    commit?: { sha?: unknown };
+  }>(`/repos/${forkCheck.full}/contents/${recordPath}`, {
+    message: commitMessage,
+    content: Buffer.from(recordUpdate.updatedJson, "utf8").toString("base64"),
+    sha: originalBlobSha,
+    branch: branchName,
+  });
+  if (!updateFileRes.ok) {
+    return finish({
+      status: "ambiguous_write_state",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Single-file commit failed for ${forkCheck.full}/${recordPath} on ${branchName}: ${updateFileRes.reason}. Stopped before opening any PR (no retry, no branch deletion).`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      previousCommit: recordUpdate.previousCommit,
+      previousTag: recordUpdate.previousTag,
+    });
+  }
+  const updatedCommitSha =
+    typeof updateFileRes.data.commit?.sha === "string" &&
+    COMMIT_SHA_RE.test(updateFileRes.data.commit.sha)
+      ? updateFileRes.data.commit.sha
+      : "";
+  if (
+    !updatedCommitSha ||
+    updatedCommitSha === upstreamBaseSha ||
+    updateFileRes.data.content?.path !== recordPath
+  ) {
+    return finish({
+      status: "ambiguous_write_state",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Single-file commit response did not confirm a new commit SHA for ${recordPath}; stopped before opening any PR.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      previousCommit: recordUpdate.previousCommit,
+      previousTag: recordUpdate.previousTag,
+    });
+  }
+
+  // 13. Open EXACTLY ONE PR on official upstream getpaseo/plugins (no auto-merge/approve/label/branch-delete).
+  const prTitle = `Update ${registryId} to ${resolved.tag}`;
+  const prHead = `${forkCheck.owner}:${branchName}`;
+  const prBody = buildUpdatePullRequestBody({
+    registryId,
+    recordPath,
+    sourceRepo: sourceCheck.full,
+    tag: resolved.tag,
+    commitSha: resolved.commitSha,
+    previousCommit: recordUpdate.previousCommit,
+    previousTag: recordUpdate.previousTag,
+    categories: recordUpdate.categories,
+    mode: options.mode,
+  });
+
+  const createPrRes = await writeClient.postJson<RawGitHubPull>(
+    `/repos/${upstreamCheck.full}/pulls`,
+    {
+      title: prTitle,
+      head: prHead,
+      base: DEFAULT_UPSTREAM_BASE_BRANCH,
+      body: prBody,
+      maintainer_can_modify: true,
+    },
+  );
+
+  if (!createPrRes.ok) {
+    // Ambiguous timeout / network / 5xx: NEVER retry POST /pulls! Read back exact head once.
+    if (createPrRes.ambiguous) {
+      const readbackRes = await readClient.getPaginatedArray<RawGitHubPull>(
+        `/repos/${upstreamCheck.full}/pulls?state=all&head=${headQuery}&per_page=100`,
+        maxPages,
+      );
+      if (readbackRes.ok && readbackRes.items.length === 1) {
+        const rb = readbackRes.items[0];
+        const rbUrl = typeof rb.html_url === "string" ? rb.html_url : "";
+        const rbLogin = typeof rb.user?.login === "string" ? rb.user.login : "";
+        if (
+          typeof rb.number === "number" &&
+          Number.isInteger(rb.number) &&
+          rb.number > 0 &&
+          rbUrl.startsWith(`https://github.com/${upstreamCheck.full}/pull/`) &&
+          rb.state === "open" &&
+          rb.head?.ref === branchName &&
+          rb.head?.sha === updatedCommitSha &&
+          rb.base?.ref === DEFAULT_UPSTREAM_BASE_BRANCH &&
+          rbLogin.toLowerCase() === forkCheck.owner.toLowerCase()
+        ) {
+          return finish({
+            status: "pr_created",
+            mode: options.mode,
+            exitCode: 0,
+            reason: `PR creation response was ambiguous (${createPrRes.reason}), but read-only readback confirmed exact PR #${rb.number} (${rbUrl}) without retrying.`,
+            resolved,
+            upstreamBaseSha,
+            forkRepo: forkCheck.full,
+            branchName,
+            updatedCommitSha,
+            previousCommit: recordUpdate.previousCommit,
+            previousTag: recordUpdate.previousTag,
+            pullRequest: {
+              number: rb.number,
+              url: rbUrl,
+              title: typeof rb.title === "string" ? rb.title : prTitle,
+              head: prHead,
+              base: DEFAULT_UPSTREAM_BASE_BRANCH,
+              recoveredByReadback: true,
+            },
+            prBody,
+          });
+        }
+      }
+      return finish({
+        status: "ambiguous_pr_state",
+        mode: options.mode,
+        exitCode: 1,
+        reason: `PR creation failed ambiguously (${createPrRes.reason}) and readback did not confirm an exact unique open PR for ${prHead} at ${updatedCommitSha}. No retry and no second PR were attempted.`,
+        resolved,
+        upstreamBaseSha,
+        forkRepo: forkCheck.full,
+        branchName,
+        updatedCommitSha,
+        previousCommit: recordUpdate.previousCommit,
+        previousTag: recordUpdate.previousTag,
+      });
+    }
+
+    return finish({
+      status: "ambiguous_pr_state",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `PR creation failed on ${upstreamCheck.full}: ${createPrRes.reason}. No retry was attempted.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      updatedCommitSha,
+      previousCommit: recordUpdate.previousCommit,
+      previousTag: recordUpdate.previousTag,
+    });
+  }
+
+  const prUrl = typeof createPrRes.data.html_url === "string" ? createPrRes.data.html_url : "";
+  if (
+    typeof createPrRes.data.number !== "number" ||
+    !Number.isInteger(createPrRes.data.number) ||
+    createPrRes.data.number <= 0 ||
+    !prUrl.startsWith(`https://github.com/${upstreamCheck.full}/pull/`) ||
+    createPrRes.data.state !== "open" ||
+    createPrRes.data.head?.ref !== branchName
+  ) {
+    return finish({
+      status: "ambiguous_pr_state",
+      mode: options.mode,
+      exitCode: 1,
+      reason: `Upstream PR creation returned an unexpected payload for ${prHead}; refusing to retry.`,
+      resolved,
+      upstreamBaseSha,
+      forkRepo: forkCheck.full,
+      branchName,
+      updatedCommitSha,
+      previousCommit: recordUpdate.previousCommit,
+      previousTag: recordUpdate.previousTag,
+    });
+  }
+
+  return finish({
+    status: "pr_created",
+    mode: options.mode,
+    exitCode: 0,
+    reason: `Opened update PR #${createPrRes.data.number} on ${upstreamCheck.full} (${prHead} -> ${DEFAULT_UPSTREAM_BASE_BRANCH}). Upstream reviewer owns review and merge.`,
+    resolved,
+    upstreamBaseSha,
+    forkRepo: forkCheck.full,
+    branchName,
+    updatedCommitSha,
+    previousCommit: recordUpdate.previousCommit,
+    previousTag: recordUpdate.previousTag,
+    pullRequest: {
+      number: createPrRes.data.number,
+      url: prUrl,
+      title: typeof createPrRes.data.title === "string" ? createPrRes.data.title : prTitle,
+      head: prHead,
+      base: DEFAULT_UPSTREAM_BASE_BRANCH,
+    },
+    prBody,
+  });
+}
+
+export function renderUpdatePrStepSummary(result: UpdatePrResult): string {
+  const modeLabel =
+    result.mode === "manual_recovery"
+      ? "Manual version-bound recovery (`workflow_dispatch`)"
+      : result.mode === "workflow_dispatch_dry_run"
+        ? "Dry-run (`workflow_dispatch`)"
+        : "Release published (`release`)";
+
+  const lines: string[] = [
+    "## Paseo Registry Direct Update PR",
+    "",
+    `- **Mode:** ${modeLabel}`,
+    `- **Status:** \`${result.status}\``,
+    `- **Details:** ${result.reason}`,
+  ];
+
+  if (result.resolved) {
+    lines.push(
+      `- **Release Tag:** \`${result.resolved.tag}\` ([release](${result.resolved.releaseUrl}))`,
+      `- **Exact Commit SHA:** \`${result.resolved.commitSha}\` ([commit tree](${result.resolved.commitSourceUrl}))`,
+    );
+  }
+  if (result.forkRepo && result.branchName) {
+    lines.push(`- **Fork Branch:** \`${result.forkRepo}:${result.branchName}\``);
+  }
+  if (result.upstreamBaseSha) {
+    lines.push(`- **Upstream Base SHA:** \`${result.upstreamBaseSha}\``);
+  }
+
+  lines.push("");
+
+  if (result.status === "pr_created" && result.pullRequest) {
+    lines.push(
+      "### Upstream Update PR Opened",
+      "",
+      `- **Pull Request:** [#${result.pullRequest.number}](${result.pullRequest.url}) — ${sanitizeForDisplay(result.pullRequest.title)}`,
+      `- **Head -> Base:** \`${result.pullRequest.head}\` -> \`${result.pullRequest.base}\``,
+      "- **Changed Path:** `plugins/plaonn/poolside.json` only (`artifact.commit`, `artifact.tag`, `repository.commit`)",
+      "- **Ownership:** Upstream `getpaseo/plugins` reviewer owns review, updating `review`/`reviewedAt`, and merge. This workflow performed no auto-merge, approval, labeling, or branch deletion.",
+    );
+    if (result.pullRequest.recoveredByReadback) {
+      lines.push(
+        "- **Readback Note:** The PR creation HTTP call ended ambiguously, and read-only readback confirmed this exact PR without retrying.",
+      );
+    }
+  } else {
+    lines.push("### No Upstream PR Created", "");
+    if (result.duplicates && result.duplicates.length > 0) {
+      lines.push("**Existing upstream items detected:**", "");
+      for (const item of result.duplicates) {
+        const label = item.kind === "pull_request" ? "PR" : "Issue";
+        lines.push(
+          `- ${label} [#${item.number}](${item.url}) — ${sanitizeForDisplay(item.title)} (matched by: \`${item.matchedBy.join(", ")}\`)`,
+        );
+      }
+      lines.push("");
+    }
+    if (result.setupInstructions && result.setupInstructions.length > 0) {
+      lines.push("**Required initial setup:**", "");
+      for (const step of result.setupInstructions) {
+        lines.push(`1. ${step}`);
+      }
+      lines.push("");
+    }
+    if (result.fallbackSubmissionUrl) {
+      lines.push(
+        "**Manual submission link fallback:**",
+        "",
+        `[Open prefilled Paseo plugin submission form](${result.fallbackSubmissionUrl}) (tick **Sidebar** and **Utils** manually before clicking **Create**).`,
+      );
+    }
+  }
+
+  lines.push("");
+  return lines.join("\n");
+}
+
 function writeSummaryFile(markdown: string, summaryPath?: string): void {
   if (summaryPath) {
     appendFileSync(summaryPath, markdown, "utf8");
@@ -1442,26 +3460,37 @@ function parseCliArgs(argv: string[]): {
 export async function runCli(
   argv: string[],
   deps?: {
-    fetchImpl?: FetchLike;
+    fetchImpl?: FetchLike | WriteFetchLike;
     env?: Record<string, string | undefined>;
     stdout?: (line: string) => void;
     stderr?: (line: string) => void;
   },
 ): Promise<number> {
   const env = deps?.env ?? process.env;
-  const stdout = deps?.stdout ?? ((line: string) => console.log(line));
-  const stderr = deps?.stderr ?? ((line: string) => console.error(line));
+  const secretsToRedact = [env.GITHUB_TOKEN, env[DEFAULT_PR_TOKEN_ENV]];
+  const rawStdout = deps?.stdout ?? ((line: string) => console.log(line));
+  const rawStderr = deps?.stderr ?? ((line: string) => console.error(line));
+  const stdout = (line: string) => rawStdout(redactSecrets(line, secretsToRedact));
+  const stderr = (line: string) => rawStderr(redactSecrets(line, secretsToRedact));
 
   const { command, flags } = parseCliArgs(argv);
   const eventName = flags["event-name"] ?? env.GITHUB_EVENT_NAME ?? "";
+  const isRecovery = env.RECOVERY_MODE === "true";
   const mode: WorkflowMode =
-    eventName === "workflow_dispatch" ? "workflow_dispatch_dry_run" : "release";
+    eventName === "workflow_dispatch"
+      ? isRecovery
+        ? "manual_recovery"
+        : "workflow_dispatch_dry_run"
+      : "release";
   const sourceRepo = flags["source-repo"] ?? env.GITHUB_REPOSITORY ?? DEFAULT_SOURCE_REPO;
   const tag = flags.tag ?? env.RELEASE_TAG ?? "";
   const eventRef = flags["event-ref"] ?? env.GITHUB_REF;
   const eventSha = flags["event-sha"] ?? env.GITHUB_SHA;
   const token = env.GITHUB_TOKEN;
-  const client = new GitHubReadOnlyClient({ token, fetchImpl: deps?.fetchImpl });
+  const readFetch: FetchLike | undefined = deps?.fetchImpl
+    ? (url, init) => (deps.fetchImpl as WriteFetchLike)(url, init)
+    : undefined;
+  const client = new GitHubReadOnlyClient({ token, fetchImpl: readFetch });
 
   if (command === "resolve") {
     const res = await resolveStableRelease({
@@ -1471,6 +3500,7 @@ export async function runCli(
       eventName,
       eventRef,
       eventSha,
+      expectedCommit: flags["expected-commit"] ?? env.EXPECTED_COMMIT_SHA,
     });
     if (!res.ok || !res.resolved) {
       const failureResult: SubmissionPreparationResult = {
@@ -1479,7 +3509,10 @@ export async function runCli(
         exitCode: 1,
         reason: res.reason,
       };
-      writeSummaryFile(renderStepSummary(failureResult), env.GITHUB_STEP_SUMMARY);
+      writeSummaryFile(
+        redactSecrets(renderStepSummary(failureResult), secretsToRedact),
+        env.GITHUB_STEP_SUMMARY,
+      );
       stderr(JSON.stringify(failureResult, null, 2));
       return 1;
     }
@@ -1508,12 +3541,71 @@ export async function runCli(
       checkoutDir: flags["checkout-dir"] ?? env.RELEASE_CHECKOUT_DIR,
       checkoutHeadSha: flags["checkout-head-sha"] ?? env.RELEASE_CHECKOUT_HEAD_SHA,
     });
-    writeSummaryFile(renderStepSummary(result), env.GITHUB_STEP_SUMMARY);
+    if (env.GITHUB_OUTPUT) {
+      writeOutputFile(
+        {
+          status: result.status,
+          ...(result.resolved
+            ? {
+                release_tag: result.resolved.tag,
+                commit_sha: result.resolved.commitSha,
+                version: result.resolved.version,
+              }
+            : {}),
+        },
+        env.GITHUB_OUTPUT,
+      );
+    }
+    writeSummaryFile(
+      redactSecrets(renderStepSummary(result), secretsToRedact),
+      env.GITHUB_STEP_SUMMARY,
+    );
     stdout(JSON.stringify(result, null, 2));
     return result.exitCode;
   }
 
-  stderr("Usage: node scripts/paseo-submission.ts <resolve|prepare> [options]");
+  if (command === "open-pr") {
+    if (eventName !== "release" && eventName !== "workflow_dispatch") {
+      const blocked: UpdatePrResult = {
+        status: "blocked_invalid_input",
+        mode: "workflow_dispatch_dry_run",
+        exitCode: 1,
+        reason: `Refused open-pr for unsupported event "${sanitizeForDisplay(eventName || "unset")}" (only "release" or explicit recovery "workflow_dispatch" is permitted).`,
+      };
+      writeSummaryFile(
+        redactSecrets(renderUpdatePrStepSummary(blocked), secretsToRedact),
+        env.GITHUB_STEP_SUMMARY,
+      );
+      stderr(JSON.stringify(blocked, null, 2));
+      return 1;
+    }
+    // Fixed canonical destination/fork/path in CLI mode; never allow env/flags to redirect writes.
+    const result = await openUpstreamUpdatePr({
+      mode,
+      sourceRepo,
+      expectedSourceRepo: DEFAULT_SOURCE_REPO,
+      upstreamRepo: DEFAULT_UPSTREAM_REPO,
+      forkRepo: DEFAULT_FORK_REPO,
+      recordPath: DEFAULT_REGISTRY_RECORD_PATH,
+      tag,
+      expectedCommit: flags["expected-commit"] ?? env.EXPECTED_COMMIT_SHA ?? "",
+      eventName,
+      eventRef,
+      eventSha,
+      confirmOpenPr: flags["confirm-open-pr"] ?? env.CONFIRM_OPEN_PR,
+      readToken: token,
+      prToken: env[DEFAULT_PR_TOKEN_ENV],
+      fetchImpl: deps?.fetchImpl as WriteFetchLike | undefined,
+    });
+    writeSummaryFile(
+      redactSecrets(renderUpdatePrStepSummary(result), secretsToRedact),
+      env.GITHUB_STEP_SUMMARY,
+    );
+    stdout(JSON.stringify(result, null, 2));
+    return result.exitCode;
+  }
+
+  stderr("Usage: node scripts/paseo-submission.ts <resolve|prepare|open-pr> [options]");
   return 2;
 }
 

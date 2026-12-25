@@ -1,4 +1,4 @@
-name: Paseo Release Submission Draft
+name: Paseo Release Submission
 
 on:
   release:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Existing published stable release tag to dry-run verify (e.g. v1.0.2)"
+        description: "Existing published stable release tag to dry-run verify (strictly nonwriting, e.g. v1.0.3)"
         required: true
         type: string
 
@@ -32,6 +32,11 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      status: ${{ steps.prepare.outputs.status }}
+      release_tag: ${{ steps.prepare.outputs.release_tag }}
+      commit_sha: ${{ steps.prepare.outputs.commit_sha }}
+      version: ${{ steps.prepare.outputs.version }}
     steps:
       - name: Checkout trusted workflow repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,6 +82,7 @@ jobs:
         run: npm test
 
       - name: Re-verify tag stability and inspect upstream getpaseo/plugins
+        id: prepare
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
@@ -84,3 +90,37 @@ jobs:
           RELEASE_CHECKOUT_DIR: release-checkout
           RELEASE_CHECKOUT_HEAD_SHA: ${{ steps.checkout_head.outputs.head_sha }}
         run: node scripts/paseo-submission.ts prepare
+
+  open-upstream-update-pr:
+    name: Open direct upstream record update PR
+    needs: [prepare-submission-draft]
+    if: >-
+      github.repository == 'plaonn/paseo-poolside' &&
+      github.event_name == 'release' &&
+      github.event.action == 'published' &&
+      !github.event.release.draft &&
+      !github.event.release.prerelease &&
+      needs.prepare-submission-draft.outputs.status == 'ready'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted main workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Open exact single-file update PR on getpaseo/plugins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PASEO_PLUGINS_PR_TOKEN: ${{ secrets.PASEO_PLUGINS_PR_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-submission-draft.outputs.release_tag }}
+          EXPECTED_COMMIT_SHA: ${{ needs.prepare-submission-draft.outputs.commit_sha }}
+        run: node scripts/paseo-submission.ts open-pr

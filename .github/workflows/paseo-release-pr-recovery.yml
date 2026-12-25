@@ -1,0 +1,129 @@
+name: Paseo Release Update PR Recovery (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Already-published stable release tag to recover (e.g. v1.0.3)"
+        required: true
+        type: string
+      expected_commit_sha:
+        description: "Exact 40-character commit SHA of that published release"
+        required: true
+        type: string
+      confirm_open_pr:
+        description: "Type open-pr:<release_tag> to confirm opening a real PR on getpaseo/plugins (e.g. open-pr:v1.0.3)"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: paseo-release-pr-recovery-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  verify-published-release:
+    name: Verify exact published release before manual PR recovery
+    if: >-
+      github.repository == 'plaonn/paseo-poolside' &&
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      status: ${{ steps.prepare.outputs.status }}
+      release_tag: ${{ steps.prepare.outputs.release_tag }}
+      commit_sha: ${{ steps.prepare.outputs.commit_sha }}
+      version: ${{ steps.prepare.outputs.version }}
+    steps:
+      - name: Checkout trusted main workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Resolve and verify exact published stable release
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RECOVERY_MODE: "true"
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          EXPECTED_COMMIT_SHA: ${{ inputs.expected_commit_sha }}
+        run: node scripts/paseo-submission.ts resolve
+
+      - name: Checkout exact resolved release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release-checkout
+          ref: ${{ steps.resolve.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Record checked-out release HEAD SHA
+        id: checkout_head
+        working-directory: release-checkout
+        run: |
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "head_sha=${HEAD_SHA}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install dependencies for release verification
+        working-directory: release-checkout
+        run: npm ci
+
+      - name: Run release typecheck
+        working-directory: release-checkout
+        run: npm run typecheck
+
+      - name: Run release test suite
+        working-directory: release-checkout
+        run: npm test
+
+      - name: Re-verify tag stability and inspect upstream getpaseo/plugins
+        id: prepare
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RECOVERY_MODE: "true"
+          RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
+          EXPECTED_COMMIT_SHA: ${{ steps.resolve.outputs.commit_sha }}
+          RELEASE_CHECKOUT_DIR: release-checkout
+          RELEASE_CHECKOUT_HEAD_SHA: ${{ steps.checkout_head.outputs.head_sha }}
+        run: node scripts/paseo-submission.ts prepare
+
+  open-upstream-update-pr:
+    name: Open exact single-file recovery PR on getpaseo/plugins
+    needs: [verify-published-release]
+    if: >-
+      github.repository == 'plaonn/paseo-poolside' &&
+      github.event_name == 'workflow_dispatch' &&
+      needs.verify-published-release.outputs.status == 'ready'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted main workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Open exact single-file update PR on getpaseo/plugins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PASEO_PLUGINS_PR_TOKEN: ${{ secrets.PASEO_PLUGINS_PR_TOKEN }}
+          RECOVERY_MODE: "true"
+          RELEASE_TAG: ${{ needs.verify-published-release.outputs.release_tag }}
+          EXPECTED_COMMIT_SHA: ${{ needs.verify-published-release.outputs.commit_sha }}
+          CONFIRM_OPEN_PR: ${{ inputs.confirm_open_pr }}
+        run: node scripts/paseo-submission.ts open-pr
