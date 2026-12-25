@@ -1,0 +1,123 @@
+name: Paseo Release Reconcile (Scheduled)
+
+# Once the previous Poolside submission is resolved, submit whatever stable release
+# is latest at that point. Deterministic script only; no LLM or external trigger.
+on:
+  schedule:
+    - cron: "17 * * * *"
+
+permissions: {}
+
+concurrency:
+  group: paseo-release-reconcile
+  cancel-in-progress: false
+
+jobs:
+  verify-latest-release:
+    name: Select and verify the latest unsubmitted stable release
+    if: >-
+      github.repository == 'plaonn/paseo-poolside' &&
+      github.event_name == 'schedule' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      status: ${{ steps.prepare.outputs.status }}
+      release_tag: ${{ steps.prepare.outputs.release_tag }}
+      commit_sha: ${{ steps.prepare.outputs.commit_sha }}
+    steps:
+      - name: Checkout immutable trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Read-only preflight (no dependency install, no PAT)
+        id: select
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/paseo-submission.ts reconcile
+
+      - name: Checkout exact resolved release commit
+        if: steps.select.outputs.status == 'candidate'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release-checkout
+          ref: ${{ steps.select.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Record checked-out release HEAD SHA
+        if: steps.select.outputs.status == 'candidate'
+        id: checkout_head
+        working-directory: release-checkout
+        run: |
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "head_sha=${HEAD_SHA}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install dependencies for release verification
+        if: steps.select.outputs.status == 'candidate'
+        working-directory: release-checkout
+        run: npm ci
+
+      - name: Run release typecheck
+        if: steps.select.outputs.status == 'candidate'
+        working-directory: release-checkout
+        run: npm run typecheck
+
+      - name: Run release test suite
+        if: steps.select.outputs.status == 'candidate'
+        working-directory: release-checkout
+        run: npm test
+
+      - name: Re-verify tag stability and inspect upstream getpaseo/plugins
+        if: steps.select.outputs.status == 'candidate'
+        id: prepare
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.select.outputs.release_tag }}
+          EXPECTED_COMMIT_SHA: ${{ steps.select.outputs.commit_sha }}
+          RELEASE_CHECKOUT_DIR: release-checkout
+          RELEASE_CHECKOUT_HEAD_SHA: ${{ steps.checkout_head.outputs.head_sha }}
+        run: node scripts/paseo-submission.ts prepare
+
+  open-upstream-update-pr:
+    name: Open update PR for the still-latest release
+    needs: [verify-latest-release]
+    if: >-
+      github.repository == 'plaonn/paseo-poolside' &&
+      github.event_name == 'schedule' &&
+      github.ref == 'refs/heads/main' &&
+      needs.verify-latest-release.outputs.status == 'ready'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: paseo-registry-registration-write
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout immutable trusted workflow code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Open exact single-file update PR on getpaseo/plugins
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PASEO_PLUGINS_PR_TOKEN: ${{ secrets.PASEO_PLUGINS_PR_TOKEN }}
+          RELEASE_TAG: ${{ needs.verify-latest-release.outputs.release_tag }}
+          EXPECTED_COMMIT_SHA: ${{ needs.verify-latest-release.outputs.commit_sha }}
+        run: node scripts/paseo-submission.ts open-pr

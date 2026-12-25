@@ -17,12 +17,14 @@ import {
   GitHubReadOnlyClient,
   openUpstreamUpdatePr,
   parseNextLinkUrl,
+  planReconciliation,
   preparePaseoSubmission,
   redactSecrets,
   renderStepSummary,
   renderUpdatePrStepSummary,
   resolveStableRelease,
   runCli,
+  selectLatestStableRelease,
   validateCommitSha,
   validateOAuthScopesHeader,
   validateRepoSlug,
@@ -247,6 +249,9 @@ function baseStableReleaseRoutes(overrides?: {
         },
       ]),
     "/repos/getpaseo/plugins/pulls": jsonResponse([]),
+    "/repos/plaonn/paseo-poolside/releases": jsonResponse([
+      { tag_name: tag, draft: false, prerelease: false, published_at: "2026-12-25T12:00:00Z" },
+    ]),
     "/search/issues": jsonResponse({ total_count: 0, incomplete_results: false, items: [] }),
     ...(overrides?.extraRoutes ?? {}),
   };
@@ -2712,22 +2717,30 @@ test("dry-run link is withheld on any earlier submission trace and never offered
 const readWorkflow = (name: string) =>
   readFileSync(fileURLToPath(new NodeURL(`../.github/workflows/${name}`, import.meta.url)), "utf8");
 
+const WRITE_WORKFLOWS = [
+  "paseo-release-submission.yml",
+  "paseo-release-pr-recovery.yml",
+  "paseo-release-reconcile.yml",
+];
+
 test("trusted code is pinned to the immutable workflow_sha and recovery is main-only", () => {
-  for (const name of ["paseo-release-submission.yml", "paseo-release-pr-recovery.yml"]) {
+  for (const name of WRITE_WORKFLOWS) {
     const doc = readWorkflow(name);
     const refs = [...doc.matchAll(/^\s+ref:\s*(.+)$/gm)].map((m) => m[1].trim());
     assert.deepEqual(
       refs,
       [
         "${{ github.workflow_sha }}",
-        "${{ steps.resolve.outputs.commit_sha }}",
+        name.includes("reconcile")
+          ? "${{ steps.select.outputs.commit_sha }}"
+          : "${{ steps.resolve.outputs.commit_sha }}",
         "${{ github.workflow_sha }}",
       ],
       name,
     );
     const writeJob = doc.slice(doc.indexOf("\n  open-upstream-update-pr:"));
     assert.equal(writeJob.match(/actions\/checkout@/g)?.length, 1, name);
-    assert.doesNotMatch(writeJob, /\bnpm\b|release-checkout|steps\.resolve/, name);
+    assert.doesNotMatch(writeJob, /\bnpm\b|release-checkout|steps\.(resolve|select)/, name);
   }
   const recovery = readWorkflow("paseo-release-pr-recovery.yml");
   assert.equal(recovery.match(/github\.ref == 'refs\/heads\/main'/g)?.length, 2);
@@ -2758,7 +2771,7 @@ test("CLI refuses manual recovery from any ref other than main with zero network
 
 test("every registration write job shares one non-cancelling repository-wide mutex", () => {
   const groups: string[] = [];
-  for (const name of ["paseo-release-submission.yml", "paseo-release-pr-recovery.yml"]) {
+  for (const name of WRITE_WORKFLOWS) {
     const jobs = readWorkflow(name).split(/^jobs:\s*$/m)[1].split(/(?=^ {2}[a-z][a-z-]*:\s*$)/m);
     const writeJobs = jobs.filter((job) => job.includes("secrets."));
     assert.equal(writeJobs.length, 1, name);
@@ -2818,4 +2831,494 @@ test("racing releases open two PRs unlocked, and exactly one under the mutex", a
   assert.deepEqual(locked.statuses, ["pr_created", "duplicate_open"]);
   assert.equal(locked.openPulls.length, 1);
   assert.equal(locked.writesByTag.get("v1.0.4"), 0);
+});
+
+// ============================================================================
+// Scheduled reconciliation: wait for the open submission, then take the latest
+// ============================================================================
+
+const COMMIT_V104 = "4".repeat(40);
+const COMMIT_V105 = "5".repeat(40);
+const COMMITS: Record<string, string> = {
+  "v1.0.2": COMMIT_V102,
+  "v1.0.3": COMMIT_V103,
+  "v1.0.4": COMMIT_V104,
+  "v1.0.5": COMMIT_V105,
+  "v1.0.6": "6".repeat(40),
+};
+const RELEASES_PATH = "/repos/plaonn/paseo-poolside/releases";
+const REFS_PATH = "/repos/plaonn/plugins/git/matching-refs/heads/poolside/update-";
+
+const releaseItem = (tag: string, patch: Record<string, unknown> = {}) => ({
+  tag_name: tag,
+  draft: false,
+  prerelease: false,
+  published_at: "2026-12-25T12:00:00Z",
+  ...patch,
+});
+
+const NOISE_RELEASES = [
+  releaseItem("v9.0.0", { draft: true, published_at: null }),
+  releaseItem("v8.0.0", { prerelease: true }),
+  releaseItem("v7.0.0-rc.1"),
+  releaseItem("nightly"),
+];
+const THREE_VERSIONS = [
+  releaseItem("v1.0.4"),
+  ...NOISE_RELEASES,
+  releaseItem("v1.0.5"),
+  releaseItem("v1.0.3"),
+];
+
+const approvedAt = (tag: string) => ({
+  ...REALISTIC_APPROVED_V102_RECORD,
+  artifact: { ...REALISTIC_APPROVED_V102_RECORD.artifact, tag, commit: COMMITS[tag] },
+  repository: { ...REALISTIC_APPROVED_V102_RECORD.repository, commit: COMMITS[tag] },
+});
+
+const branchRefs = (...tags: string[]) =>
+  jsonResponse(
+    tags.map((tag) => ({ ref: `refs/heads/${buildUpdateBranchName(tag, COMMITS[tag])}` })),
+  );
+
+function worldRoutes(options: {
+  target?: string;
+  approved?: string;
+  releases?: unknown[];
+  extra?: Record<string, WriteMockRoute | FetchResponseLike>;
+} = {}) {
+  const tag = options.target ?? "v1.0.5";
+  return baseUpdatePrRoutes({
+    tag,
+    commit: COMMITS[tag],
+    upstreamRecord: approvedAt(options.approved ?? "v1.0.2"),
+    extraRoutes: {
+      [`GET ${RELEASES_PATH}`]: jsonResponse(options.releases ?? THREE_VERSIONS),
+      [`GET ${REFS_PATH}`]: jsonResponse([]),
+      ...options.extra,
+    },
+  });
+}
+
+async function plan(routes: Record<string, WriteMockRoute | FetchResponseLike>) {
+  const { fetchImpl, calls } = createRecordedWriteFetch(routes);
+  const result = await planReconciliation({
+    sourceRepo: "plaonn/paseo-poolside",
+    readToken: SYNTHETIC_READ_TOKEN,
+    fetchImpl,
+  });
+  assert.ok(
+    calls.every((c) => c.method === "GET" && c.authHeader === `Bearer ${SYNTHETIC_READ_TOKEN}`),
+    "preflight is read-only and never uses the PAT",
+  );
+  return { result, calls };
+}
+
+async function submit(
+  routes: Record<string, WriteMockRoute | FetchResponseLike>,
+  tag: string,
+  mode: "release" | "scheduled_reconcile" | "manual_recovery" = "scheduled_reconcile",
+) {
+  const { fetchImpl, calls } = createRecordedWriteFetch(routes);
+  const result = await openUpstreamUpdatePr({
+    mode,
+    sourceRepo: "plaonn/paseo-poolside",
+    tag,
+    expectedCommit: COMMITS[tag],
+    ...(mode === "manual_recovery" ? { confirmOpenPr: `open-pr:${tag}` } : {}),
+    prToken: SYNTHETIC_PR_TOKEN,
+    fetchImpl,
+  });
+  return { result, calls, writes: calls.filter((c) => c.method !== "GET") };
+}
+
+async function latestFrom(pages: FetchResponseLike[], maxPages?: number) {
+  const routes: Record<string, MockRoute | FetchResponseLike> = {
+    [`${RELEASES_PATH}?per_page=100`]: pages[0],
+  };
+  pages.slice(1).forEach((page, i) => {
+    routes[`${RELEASES_PATH}?page=${i + 2}`] = page;
+  });
+  const { fetchImpl } = createRecordedFetch(routes);
+  return selectLatestStableRelease({
+    client: new GitHubReadOnlyClient({ fetchImpl }),
+    sourceRepo: "plaonn/paseo-poolside",
+    maxPages,
+  });
+}
+
+const nextPage = (items: unknown[], page: number) =>
+  jsonResponse(items, {
+    headers: { link: `<https://api.github.com${RELEASES_PATH}?page=${page}>; rel="next"` },
+  });
+
+test("latest selection is numeric SemVer over every page and excludes draft, prerelease and nonstable", async () => {
+  const picked = await latestFrom([
+    nextPage([releaseItem("v1.0.9"), ...NOISE_RELEASES], 2),
+    jsonResponse([releaseItem("v1.0.10"), releaseItem("v1.0.2")]),
+  ]);
+  assert.deepEqual(picked, { ok: true, latest: { tag: "v1.0.10", version: "1.0.10" } });
+  assert.deepEqual(await latestFrom([jsonResponse(NOISE_RELEASES)]), { ok: true, latest: null });
+});
+
+test("truncated, rate-limited, malformed or ambiguous release metadata fails closed", async () => {
+  const good = releaseItem("v1.0.3");
+  const cases: Array<[string, FetchResponseLike[], number?]> = [
+    ["page cap", [nextPage([good], 2), nextPage([good], 3)], 1],
+    ["second page missing", [nextPage([good], 2)]],
+    ["second page failing", [nextPage([good], 2), jsonResponse({}, { status: 502 })]],
+    ["off-origin next", [jsonResponse([good], { headers: { link: '<https://evil.example/r>; rel="next"' } })]],
+    ["rate limit 403", [jsonResponse({}, { status: 403, headers: { "x-ratelimit-remaining": "0" } })]],
+    ["rate limit 429", [jsonResponse({}, { status: 429 })]],
+    ["not an array", [jsonResponse({ message: "x" })]],
+    ["null item", [jsonResponse([good, null])]],
+    ["missing draft flag", [jsonResponse([good, releaseItem("v1.0.4", { draft: undefined })])]],
+    ["string prerelease flag", [jsonResponse([releaseItem("v1.0.4", { prerelease: "false" })])]],
+    ["missing tag", [jsonResponse([good, { draft: false, prerelease: false }])]],
+    ["unpublished stable", [jsonResponse([releaseItem("v1.0.4", { published_at: null })])]],
+    ["duplicate tag", [jsonResponse([good, good])]],
+  ];
+  for (const [label, pages, maxPages] of cases) {
+    assert.equal((await latestFrom(pages, maxPages)).ok, false, label);
+    const { result } = await plan(
+      worldRoutes({ extra: { [`GET ${RELEASES_PATH}`]: pages[0] } }),
+    );
+    if (label === "page cap" || label === "off-origin next" || label.startsWith("second")) continue;
+    assert.equal(result.status, "error", label);
+  }
+});
+
+test("three versions: wait while a submission is open, then take only the latest", async () => {
+  const openPr = (title: string) =>
+    jsonResponse([
+      {
+        number: 7450,
+        title,
+        state: "open",
+        html_url: "https://github.com/getpaseo/plugins/pull/7450",
+        head: { ref: buildUpdateBranchName("v1.0.3", COMMIT_V103) },
+        user: { login: "plaonn" },
+        body: "plugins/plaonn/poolside.json",
+      },
+    ]);
+  const openIssue = jsonResponse([
+    {
+      number: 7404,
+      title: "Poolside",
+      state: "open",
+      labels: [{ name: "submission" }],
+      html_url: "https://github.com/getpaseo/plugins/issues/7404",
+      body: `### Source\n\nhttps://github.com/plaonn/paseo-poolside/tree/${COMMIT_V103}\n`,
+    },
+  ]);
+
+  for (const [label, key, response] of [
+    ["old PR open", "GET /repos/getpaseo/plugins/pulls?state=open&per_page=100", openPr("Update plaonn/poolside to v1.0.3")],
+    ["old issue open", "GET /repos/getpaseo/plugins/issues?state=open&per_page=100", openIssue],
+  ] as const) {
+    const extra = { [key]: response, [`GET ${REFS_PATH}`]: branchRefs("v1.0.3") };
+    const planned = await plan(worldRoutes({ extra }));
+    assert.equal(planned.result.status, "skip", label);
+    assert.equal(planned.result.exitCode, 0, label);
+    assert.match(planned.result.reason, /duplicate_open/, label);
+    const run = await submit(worldRoutes({ extra }), "v1.0.5");
+    assert.equal(run.result.status, "duplicate_open", label);
+    assert.deepEqual(run.writes, [], label);
+    assert.ok(run.calls.every((c) => c.pathname !== "/user"), `${label}: PAT unused`);
+  }
+
+  for (const [label, approved] of [
+    ["old merged", "v1.0.3"],
+    ["old closed unmerged", "v1.0.2"],
+  ] as const) {
+    const options = { approved, extra: { [`GET ${REFS_PATH}`]: branchRefs("v1.0.3") } };
+    const planned = await plan(worldRoutes(options));
+    assert.equal(planned.result.status, "candidate", label);
+    assert.equal(planned.result.releaseTag, "v1.0.5", `${label}: v1.0.4 is never submitted`);
+    const run = await submit(worldRoutes(options), "v1.0.5");
+    assert.equal(run.result.status, "pr_created", label);
+    assert.match(run.result.prBody ?? "", /scheduled reconciliation/, label);
+  }
+});
+
+test("same-tag history, newer approval and withdrawn releases are left to manual judgment", async () => {
+  const closed = (patch: Record<string, unknown>) =>
+    jsonResponse({
+      total_count: 1,
+      incomplete_results: false,
+      items: [{ number: 7500, title: "Poolside", state: "closed", html_url: "https://github.com/getpaseo/plugins/issues/7500", ...patch }],
+    });
+  const search = (query: string) => `GET /search/issues?q=${encodeURIComponent(`repo:getpaseo/plugins ${query}`)}&per_page=100`;
+  const shaPr = `GET /search/issues?q=${encodeURIComponent(`repo:getpaseo/plugins is:pr "${COMMIT_V105}"`)}&per_page=30`;
+  const tagUrl = { body: "https://github.com/plaonn/paseo-poolside/tree/v1.0.5" };
+
+  const skips: Array<[string, Parameters<typeof worldRoutes>[0]]> = [
+    ["earlier branch for same tag", { extra: { [`GET ${REFS_PATH}`]: branchRefs("v1.0.5") } }],
+    ["retagged: same tag, other commit", { extra: { [`GET ${REFS_PATH}`]: jsonResponse([{ ref: `refs/heads/poolside/update-v1.0.5-${"a".repeat(40)}` }]) } }],
+    ["closed PR for same commit", { extra: { [shaPr]: closed({}) } }],
+    ["closed issue for same commit", { extra: { [search(`is:issue "${COMMIT_V105}"`)]: closed({}) } }],
+    ["rejected issue naming the tag", { extra: { [search('is:issue "v1.0.5" poolside')]: closed(tagUrl) } }],
+    ["rejected PR naming the tag", { extra: { [search('is:pr "v1.0.5" poolside')]: closed({ title: "Update plaonn/poolside to v1.0.5" }) } }],
+    ["approved equals latest", { approved: "v1.0.5" }],
+    ["approved newer than latest", { approved: "v1.0.6" }],
+    ["newer version already tried (withdrawn)", { extra: { [`GET ${REFS_PATH}`]: branchRefs("v1.0.6") } }],
+    ["setup incomplete", { extra: { "GET /repos/plaonn/plugins": jsonResponse({}, { status: 404 }) } }],
+  ];
+  for (const [label, options] of skips) {
+    const { result } = await plan(worldRoutes(options));
+    assert.equal(result.status, "skip", `${label}: ${result.reason}`);
+    assert.equal(result.exitCode, 0, label);
+    if (label === "setup incomplete") continue;
+    const run = await submit(worldRoutes(options), "v1.0.5");
+    assert.equal(run.result.exitCode, 0, label);
+    assert.notEqual(run.result.status, "pr_created", label);
+    assert.deepEqual(run.writes, [], label);
+  }
+
+  // Unrelated hits (another plugin, another version) must not block the latest release.
+  const unrelated = await plan(
+    worldRoutes({
+      extra: {
+        [search('is:pr "v1.0.5" poolside')]: closed({ title: "Update someone/other to v1.0.5", body: "poolside" }),
+        [search('is:issue "v1.0.5" poolside')]: closed({ title: "Update plaonn/poolside to v1.0.50" }),
+      },
+    }),
+  );
+  assert.equal(unrelated.result.status, "candidate", unrelated.result.reason);
+
+  const errors: Array<[string, Record<string, FetchResponseLike>]> = [
+    ["branch list unreadable", { [`GET ${REFS_PATH}`]: jsonResponse({}, { status: 500 }) }],
+    ["history rate limited", { [search('is:pr "v1.0.5" poolside')]: jsonResponse({}, { status: 429 }) }],
+    ["history truncated", { [search('is:pr "v1.0.5" poolside')]: jsonResponse({ total_count: 101, incomplete_results: false, items: [] }) }],
+    ["open PR list failing", { "GET /repos/getpaseo/plugins/pulls?state=open&per_page=100": jsonResponse({}, { status: 500 }) }],
+  ];
+  for (const [label, extra] of errors) {
+    const { result } = await plan(worldRoutes({ extra }));
+    assert.equal(result.status, "error", label);
+    assert.equal(result.exitCode, 1, label);
+  }
+  const untagged = approvedAt("v1.0.2");
+  const { result } = await plan(
+    worldRoutes({
+      extra: {
+        [`GET /repos/getpaseo/plugins/contents/${RECORD_PATH}?ref=${UPSTREAM_MAIN_SHA}`]: jsonResponse({
+          sha: RECORD_BLOB_SHA,
+          path: RECORD_PATH,
+          ...encodeContentsJson({ ...untagged, artifact: { ...untagged.artifact, tag: undefined } }),
+        }),
+      },
+    }),
+  );
+  assert.equal(result.status, "error", "approved record without a tag cannot be compared");
+});
+
+test("stale release events and candidates overtaken during tests open nothing; recovery stays explicit", async () => {
+  for (const mode of ["release", "scheduled_reconcile"] as const) {
+    const run = await submit(worldRoutes({ target: "v1.0.3" }), "v1.0.3", mode);
+    assert.equal(run.result.status, "skipped_not_latest", mode);
+    assert.equal(run.result.exitCode, 0, mode);
+    assert.deepEqual(run.writes, [], mode);
+    assert.equal(run.result.fallbackSubmissionUrl, undefined, mode);
+  }
+
+  // v1.0.4 was the candidate; v1.0.5 appeared while its tests were running.
+  const before = await plan(worldRoutes({ target: "v1.0.4", releases: [releaseItem("v1.0.4")] }));
+  assert.equal(before.result.releaseTag, "v1.0.4");
+  const moved = await submit(worldRoutes({ target: "v1.0.4" }), "v1.0.4");
+  assert.equal(moved.result.status, "skipped_not_latest");
+  assert.deepEqual(moved.writes, []);
+  assert.equal((await plan(worldRoutes())).result.releaseTag, "v1.0.5");
+
+  const recovery = await submit(worldRoutes({ target: "v1.0.3" }), "v1.0.3", "manual_recovery");
+  assert.equal(recovery.result.status, "pr_created");
+});
+
+test("an ambiguous PR write is never recreated by a later scheduled run", async () => {
+  const routes = worldRoutes({
+    extra: { "POST /repos/getpaseo/plugins/pulls": jsonResponse({}, { status: 502 }) },
+  });
+  const first = await submit(routes, "v1.0.5");
+  assert.equal(first.result.status, "ambiguous_pr_state");
+  assert.equal(first.result.exitCode, 1);
+
+  // Same synthetic world: the fork branch from the first run is still there.
+  const later = await plan(routes);
+  assert.equal(later.result.status, "skip");
+  assert.match(later.result.reason, /blocked_branch_exists/);
+  const again = await submit(routes, "v1.0.5");
+  assert.deepEqual(again.writes, []);
+});
+
+test("a cancelled pending write run loses nothing: the next schedule takes the latest", async () => {
+  const published = ["v1.0.3"];
+  const open: Record<string, unknown>[] = [];
+  const submitted: string[] = [];
+  let approved = "v1.0.2";
+  let releaseFirstPost = () => {};
+  const firstPostHeld = new Promise<void>((resolve) => (releaseFirstPost = resolve));
+  let signalFirstPost = () => {};
+  const firstPostReached = new Promise<void>((resolve) => (signalFirstPost = resolve));
+  const routesFor = (tag: string) => {
+    const branch = buildUpdateBranchName(tag, COMMITS[tag]);
+    const routes = worldRoutes({ target: tag, approved });
+    routes[`GET ${RELEASES_PATH}`] = () => jsonResponse(published.map((t) => releaseItem(t)));
+    routes["GET /repos/getpaseo/plugins/pulls?state=open&per_page=100"] = () => jsonResponse(open);
+    routes["POST /repos/getpaseo/plugins/pulls"] = async () => {
+      if (tag === "v1.0.3") {
+        signalFirstPost();
+        await firstPostHeld;
+      }
+      const payload = pullPayload(branch, { title: `Update plaonn/poolside to ${tag}` });
+      open.push(payload);
+      submitted.push(tag);
+      return jsonResponse(payload, { status: 201 });
+    };
+    routes["GET /repos/getpaseo/plugins/pulls/7450"] = () => jsonResponse(pullPayload(branch));
+    return routes;
+  };
+  // GitHub concurrency semantics, modelled: one running, at most one pending, newest wins.
+  type Run = () => ReturnType<typeof submit>;
+  let pending: Run | null = null;
+  const enqueue = (tag: string) => {
+    pending = () => submit(routesFor(tag), tag, "release");
+  };
+
+  const running = submit(routesFor("v1.0.3"), "v1.0.3", "release");
+  await firstPostReached; // v1.0.3 holds the mutex while newer releases arrive
+  published.push("v1.0.4");
+  enqueue("v1.0.4");
+  published.push("v1.0.5");
+  enqueue("v1.0.5"); // replaces the v1.0.4 run before it starts
+  releaseFirstPost();
+  assert.equal((await running).result.status, "pr_created");
+  const queued = await (pending as unknown as Run)();
+  assert.equal(queued.result.status, "duplicate_open");
+  assert.deepEqual(queued.writes, []);
+  assert.deepEqual(submitted, ["v1.0.3"]);
+  assert.equal((await plan(routesFor("v1.0.5"))).result.status, "skip");
+
+  open.length = 0;
+  approved = "v1.0.3";
+  const next = await plan(routesFor("v1.0.5"));
+  assert.equal(next.result.releaseTag, "v1.0.5");
+  await submit(routesFor("v1.0.5"), "v1.0.5");
+  assert.deepEqual(submitted, ["v1.0.3", "v1.0.5"]);
+});
+
+// merge-upstream has no expected-SHA parameter. A push between compare and sync can
+// leave a merge commit on the fork; this checks that the run then stops.
+test("a fork push racing merge-upstream stops before any branch or PR", async () => {
+  let synced = false;
+  const run = await submit(
+    worldRoutes({
+      extra: {
+        "GET /repos/plaonn/plugins/git/ref/heads/main": () =>
+          jsonResponse({
+            ref: "refs/heads/main",
+            object: { type: "commit", sha: synced ? "d".repeat(40) : FORK_BEHIND_SHA },
+          }),
+        [`GET /repos/plaonn/plugins/compare/${UPSTREAM_MAIN_SHA}...${FORK_BEHIND_SHA}`]: jsonResponse({
+          status: "behind",
+          ahead_by: 0,
+          behind_by: 1,
+          merge_base_commit: { sha: FORK_BEHIND_SHA },
+        }),
+        "POST /repos/plaonn/plugins/merge-upstream": () => {
+          synced = true;
+          return jsonResponse({ merge_type: "merge" });
+        },
+      },
+    }),
+    "v1.0.5",
+  );
+  assert.equal(run.result.status, "blocked_upstream_moved");
+  assert.equal(run.result.exitCode, 1);
+  assert.deepEqual(run.writes.map((c) => c.pathname), ["/repos/plaonn/plugins/merge-upstream"]);
+});
+
+test("CLI reconcile and scheduled open-pr: outputs, main-only, unconfigured token is a skip", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "poolside-reconcile-cli-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const outputPath = join(dir, "out.txt");
+  const env = {
+    GITHUB_EVENT_NAME: "schedule",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_SHA: UPSTREAM_MAIN_SHA,
+    GITHUB_REPOSITORY: "plaonn/paseo-poolside",
+    GITHUB_TOKEN: SYNTHETIC_READ_TOKEN,
+  };
+  const quiet = { stdout: () => {}, stderr: () => {} };
+  const planned = createRecordedWriteFetch(worldRoutes());
+  assert.equal(
+    await runCli(["reconcile"], { ...quiet, fetchImpl: planned.fetchImpl, env: { ...env, GITHUB_OUTPUT: outputPath } }),
+    0,
+  );
+  const out = readFileSync(outputPath, "utf8");
+  assert.match(out, /^status=candidate$/m);
+  assert.match(out, /^release_tag=v1\.0\.5$/m);
+  assert.match(out, new RegExp(`^commit_sha=${COMMIT_V105}$`, "m"));
+
+  const writeEnv = { ...env, RELEASE_TAG: "v1.0.5", EXPECTED_COMMIT_SHA: COMMIT_V105 };
+  const checkoutDir = makeCheckoutFixture(t, {
+    pkg: { name: "paseo-poolside", version: "1.0.5", private: true },
+  });
+  const preparePath = join(dir, "prepare.txt");
+  assert.equal(
+    await runCli(["prepare"], {
+      ...quiet,
+      fetchImpl: createRecordedWriteFetch(
+        worldRoutes({
+          extra: {
+            [`GET /repos/getpaseo/plugins/contents/${RECORD_PATH}?ref=main`]: jsonResponse(
+              encodeContentsJson(approvedAt("v1.0.2")),
+            ),
+          },
+        }),
+      ).fetchImpl,
+      env: {
+        ...writeEnv,
+        RELEASE_CHECKOUT_DIR: checkoutDir,
+        RELEASE_CHECKOUT_HEAD_SHA: COMMIT_V105,
+        GITHUB_OUTPUT: preparePath,
+      },
+    }),
+    0,
+  );
+  assert.match(readFileSync(preparePath, "utf8"), /^status=ready$/m);
+  const unconfigured = createRecordedWriteFetch(worldRoutes());
+  assert.equal(await runCli(["open-pr"], { ...quiet, fetchImpl: unconfigured.fetchImpl, env: writeEnv }), 0);
+  assert.ok(unconfigured.calls.every((c) => c.method === "GET"));
+
+  const wrongRef = createRecordedWriteFetch(worldRoutes());
+  assert.equal(
+    await runCli(["open-pr"], {
+      ...quiet,
+      fetchImpl: wrongRef.fetchImpl,
+      env: { ...writeEnv, GITHUB_REF: "refs/heads/feature", PASEO_PLUGINS_PR_TOKEN: SYNTHETIC_PR_TOKEN },
+    }),
+    1,
+  );
+  assert.equal(wrongRef.calls.length, 0);
+});
+
+test("reconcile workflow is schedule-only, gates npm on a candidate and isolates the PAT", () => {
+  const doc = readWorkflow("paseo-release-reconcile.yml");
+  assert.match(doc, /^on:\n {2}schedule:\n {4}- cron: "17 \* \* \* \*"\n\npermissions: \{\}$/m);
+  assert.doesNotMatch(doc, /:\s*write\b|write-all/);
+  for (const ref of [...doc.matchAll(/^\s*uses:\s*([^\s#]+)/gm)].map((m) => m[1])) {
+    assert.match(ref, /@[0-9a-f]{40}$/);
+  }
+  const steps = doc.split(/(?=\n {6}- name:)/g);
+  const checkouts = steps.filter((step) => step.includes("actions/checkout@"));
+  assert.ok(checkouts.every((step) => step.includes("persist-credentials: false")));
+  const gated = steps.filter((step) => /run:\s*npm |release-checkout/.test(step));
+  assert.equal(gated.length, 6);
+  for (const step of gated) {
+    assert.match(step, /if: steps\.select\.outputs\.status == 'candidate'/);
+    if (/run:\s*npm /.test(step)) assert.doesNotMatch(step, /TOKEN|secrets\./);
+  }
+  const [verifyJob, writeJob] = doc.split("\n  open-upstream-update-pr:");
+  assert.doesNotMatch(verifyJob, /secrets\./);
+  assert.deepEqual([...writeJob.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]), ["PASEO_PLUGINS_PR_TOKEN"]);
+  assert.match(writeJob, /needs\.verify-latest-release\.outputs\.status == 'ready'/);
 });

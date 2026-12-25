@@ -25,6 +25,8 @@ Poolside remains a GitHub-source Paseo plugin (`package.json` keeps `"private": 
   - Checks out `${{ github.workflow_sha }}` (`persist-credentials: false`), sets up Node.js 24, and executes **only** `node scripts/paseo-submission.ts open-pr` (no `npm install`, no `release-checkout`, no plugin code). For a `release` event that SHA is the tagged commit, which Job 1 has already required to be reachable from the default branch.
   - Injects `PASEO_PLUGINS_PR_TOKEN` solely into that single step's `env:`.
 
+A `release` event opens a PR only if its tag is still the highest published stable SemVer and no submission is open or was tried before; otherwise the scheduled reconciliation below handles it.
+
 ### 2. Separate version-bound manual recovery (`.github/workflows/paseo-release-pr-recovery.yml`)
 
 For an already-published stable release that predates automated PR creation (such as `v1.0.3` at `3aaf431fd738f9c316a31fbe9f52c0f72af69fa4`), use this separate manual operator workflow **only after** approvals and initial setup are complete (no trial release needed):
@@ -36,9 +38,34 @@ For an already-published stable release that predates automated PR creation (suc
 - Must be dispatched from `main`: both jobs require `github.ref == 'refs/heads/main'` and the script refuses any other ref before making a network call.
 - Uses the same two-job secret/test isolation: Job 1 verifies the exact release, tests, and upstream state without any PAT; Job 2 checks out the dispatch's immutable `workflow_sha` without `npm ci` and opens the single-file update PR.
 
+Recovery is the explicit manual path for special cases (bug, withdrawal, a tag automation refuses to retry): it does not require the latest release or check same-tag history, but still blocks on open submissions, earlier PRs for the same commit and an existing branch. It never edits, closes or reopens a PR.
+
 ### 3. One registration write at a time
 
-The write jobs in both workflows share the job-level concurrency group `paseo-registry-registration-write` (`cancel-in-progress: false`), across all tags and recovery. All duplicate checks run inside that job. GitHub keeps at most one pending run per group and may cancel an older pending one; a cancelled job writes nothing, so re-run it through dry-run or recovery.
+The write jobs in all three workflows share the job-level concurrency group `paseo-registry-registration-write` (`cancel-in-progress: false`), across all tags and recovery. All duplicate checks run inside that job. GitHub keeps at most one pending run per group and may cancel an older pending one; a cancelled job writes nothing, so the next scheduled run picks up the latest release. A cancelled recovery run must be dispatched again.
+
+### 4. Scheduled reconciliation (`.github/workflows/paseo-release-reconcile.yml`)
+
+While a Poolside submission is under review, newer releases wait. Once it is resolved, the next run submits whatever stable release is latest at that moment; versions in between are never submitted. Plain script, no LLM, no external trigger.
+
+- **Schedule:** `17 * * * *` (hourly at minute 17, away from the start-of-hour peak).
+- **Preflight (no `npm`, no PAT):** reads every page of the release list, takes the highest strict stable SemVer (drafts, prereleases and other tags excluded), resolves its exact commit, and compares it with the approved upstream record. Truncated, rate-limited, malformed or duplicated metadata fails the run.
+- **Verify, then write:** the same immutable workflow code, exact-commit checkout, `npm ci` / typecheck / test without tokens, then the write job under the shared mutex. The write job re-reads the latest release and open submissions; if a newer release appeared meanwhile it does nothing.
+
+| State at run time | Result |
+| --- | --- |
+| Any Poolside submission issue or PR open | skip |
+| Previous one merged, newer release exists | submit the latest |
+| Previous one closed unmerged, newer release exists | submit the latest |
+| Latest tag already tried (branch, closed PR or issue) | skip, manual |
+| Branch exists for a version newer than the latest (withdrawn release) | skip, manual |
+| Approved version equal or newer | skip |
+| Fork or token not set up | skip |
+| Lookup failed or incomplete | run fails, nothing written |
+
+A failed or ambiguous write leaves the fork branch behind, so that tag is not retried. Deleting that branch is a deliberate manual action that lets automation try again. A latest release that fails verification makes each hourly run fail until a newer release or a fix.
+
+**Schedule limits (GitHub behavior, not exercised here):** scheduled workflows run only from the default branch, so this starts once the file is on `main`. Runs can be delayed, and some dropped, under load; "hourly" is not a guarantee. In a public repository GitHub disables scheduled workflows after 60 days without repository activity; re-enable it in the Actions tab. Disabling the workflow there also turns reconciliation off.
 
 ## Safety & fail-closed guarantees (`scripts/paseo-submission.ts open-pr`)
 
@@ -47,6 +74,7 @@ The write jobs in both workflows share the job-level concurrency group `paseo-re
 - **Exact base & record validation:** Pins `plugins/plaonn/poolside.json` to the exact `getpaseo/plugins:main` commit SHA, verifies same-origin `artifact.remote`/`repository.url`, rejects stale/older tags or already-approved commits, and verifies the JSON diff modifies only `artifact.commit`, `artifact.tag`, and `repository.commit`.
 - **Collision guards (before the PAT is used):** Blocks on open submission issues, open Poolside PRs, open/closed/merged/reopened PRs matching the deterministic head branch, upstream PRs referencing the exact commit SHA, and an existing deterministic fork branch.
 - **Fork sync:** `merge-upstream` runs only after the compare API proves fork `main` is purely behind the verified base (`status: behind`, `ahead_by: 0`, merge base equal to the fork head). Diverged, ahead, or unprovable states stop with no write.
+- **Known sync race (not closed):** `merge-upstream` accepts no expected SHA. If someone pushes to `plaonn/plugins:main` between the compare and the call, GitHub may create a merge commit on the fork's `main`. The run then sees the head differ from the verified base and stops before any branch or PR; later runs stop as diverged until `main` is reset by hand. A non-force `PATCH .../git/refs/heads/main` could reject that case, but its behavior with an upstream-only SHA on a fork was not confirmed from official documentation here, so the write API is unchanged.
 - **Commit proof before the PR:** branch head, single parent equal to the verified base, exactly one `modified` file with the expected blob SHA, byte-identical content, unchanged upstream record, and unmoved source tag. Otherwise `blocked_commit_unverified` and no PR.
 - **PR proof:** success requires the response and a read-only readback to agree on number, URL, `open` status, actor, head ref/SHA/fork, base ref/repository, one commit, and one file with the expected blob. Anything else is `ambiguous_pr_state`.
 - **Ambiguity & no blind retries:** Never retries failed or timed-out write calls. On an ambiguous timeout/5xx during `POST /pulls`, lists the exact head once and applies the same PR proof; if that does not identify exactly one matching PR, it fails closed without opening a second one.
@@ -85,3 +113,4 @@ The following require live GitHub setup and execution and are intentionally **no
 3. The fork compare with an upstream base SHA, the commit/PR readback fields, and GitHub's concurrency scheduling; all are covered only by synthetic mocks.
 4. Live `getpaseo/plugins` `validate.yml` (`node scripts/validate.ts --online --changed`) and `paseo-plugin-review` bot execution against a real PR opened by this workflow.
 5. Operator dispatch of `paseo-release-pr-recovery.yml` for `v1.0.3` (or the next live `release` event).
+6. An actual scheduled run, and upstream search results for earlier submissions.

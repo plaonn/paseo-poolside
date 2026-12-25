@@ -28,7 +28,11 @@ const TEMPLATE_NAME_RE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
 const GITHUB_COMMIT_TREE_URL_RE =
   /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/tree\/[0-9a-f]{40}$/;
 
-export type WorkflowMode = "release" | "workflow_dispatch_dry_run" | "manual_recovery";
+export type WorkflowMode =
+  | "release"
+  | "workflow_dispatch_dry_run"
+  | "manual_recovery"
+  | "scheduled_reconcile";
 
 export type SubmissionStatus =
   | "ready"
@@ -46,6 +50,10 @@ export type SubmissionStatus =
 
 export type UpdatePrStatus =
   | "pr_created"
+  | "ready_to_submit"
+  | "skipped_not_latest"
+  | "blocked_prior_attempt"
+  | "unknown_source"
   | "already_approved"
   | "duplicate_open"
   | "duplicate_closed"
@@ -566,7 +574,9 @@ export function buildUpdatePullRequestBody(options: {
   const triggerLine =
     options.mode === "manual_recovery"
       ? "Opened by the maintainer's version-bound manual recovery workflow in `plaonn/paseo-poolside` after verifying the published stable release."
-      : "Opened automatically by the maintainer's release workflow in `plaonn/paseo-poolside` after published stable release verification passed (`npm run typecheck`, `npm test`).";
+      : options.mode === "scheduled_reconcile"
+        ? "Opened automatically by the maintainer's scheduled reconciliation in `plaonn/paseo-poolside` for the latest published stable release after verification passed (`npm run typecheck`, `npm test`)."
+        : "Opened automatically by the maintainer's release workflow in `plaonn/paseo-poolside` after published stable release verification passed (`npm run typecheck`, `npm test`).";
 
   return [
     `Proposes updating the existing Git plugin pin for \`${registryId}\` from ${fromLabel} to \`${options.tag}\` (\`${options.commitSha}\`).`,
@@ -881,7 +891,7 @@ export class GitHubReadOnlyClient {
   async getPaginatedArray<T>(
     initialPath: string,
     maxPages = MAX_UPSTREAM_PAGES,
-  ): Promise<{ ok: true; items: T[] } | { ok: false; reason: string }> {
+  ): Promise<{ ok: true; items: T[] } | { ok: false; reason: string; notFound?: boolean }> {
     const items: T[] = [];
     let currentTarget: string | null = initialPath;
     let pages = 0;
@@ -897,7 +907,7 @@ export class GitHubReadOnlyClient {
 
       const res = await this.getJson<unknown>(currentTarget);
       if (!res.ok) {
-        return { ok: false, reason: res.reason };
+        return { ok: false, reason: res.reason, notFound: res.kind === "not_found" && pages === 1 };
       }
       if (!Array.isArray(res.data)) {
         return {
@@ -2114,6 +2124,148 @@ async function inspectExistingSubmission(options: {
   };
 }
 
+// Highest strict stable version among all published releases. Anything that could
+// hide or blur the maximum (truncation, malformed or duplicated items) fails.
+export async function selectLatestStableRelease(options: {
+  client: GitHubReadOnlyClient;
+  sourceRepo: string;
+  maxPages?: number;
+}): Promise<{ ok: true; latest: { tag: string; version: string } | null } | { ok: false; reason: string }> {
+  const repoCheck = validateRepoSlug(options.sourceRepo);
+  if (!repoCheck.ok) return { ok: false, reason: repoCheck.reason };
+  const res = await options.client.getPaginatedArray<unknown>(
+    `/repos/${repoCheck.full}/releases?per_page=100`,
+    options.maxPages ?? MAX_UPSTREAM_PAGES,
+  );
+  if (!res.ok) return { ok: false, reason: `Failed to list published releases: ${res.reason}` };
+
+  let latest: { tag: string; version: string } | null = null;
+  const seen = new Set<string>();
+  for (const item of res.items) {
+    const release = item as {
+      tag_name?: unknown;
+      draft?: unknown;
+      prerelease?: unknown;
+      published_at?: unknown;
+    } | null;
+    if (
+      !release ||
+      typeof release !== "object" ||
+      typeof release.tag_name !== "string" ||
+      typeof release.draft !== "boolean" ||
+      typeof release.prerelease !== "boolean"
+    ) {
+      return { ok: false, reason: "Release list returned a malformed item." };
+    }
+    if (release.draft || release.prerelease) continue;
+    const tagCheck = validateStableTag(release.tag_name);
+    if (!tagCheck.ok) continue;
+    if (typeof release.published_at !== "string" || !release.published_at) {
+      return { ok: false, reason: `Release ${tagCheck.tag} has no publication time.` };
+    }
+    if (seen.has(tagCheck.tag)) {
+      return { ok: false, reason: `Release list contains ${tagCheck.tag} more than once.` };
+    }
+    seen.add(tagCheck.tag);
+    if (!latest || compareStableVersions(tagCheck.version, latest.version) > 0) {
+      latest = { tag: tagCheck.tag, version: tagCheck.version };
+    }
+  }
+  return { ok: true, latest };
+}
+
+type AutomationHistory =
+  | { kind: "clear" }
+  | { kind: "prior_attempt"; reason: string }
+  | { kind: "unknown"; side: "upstream" | "fork"; reason: string };
+
+// Read-only. Automatic modes never recreate a tag that was tried before, and never
+// go below a version that was already tried (a withdrawn release needs a person).
+async function inspectAutomationHistory(options: {
+  client: GitHubReadOnlyClient;
+  upstreamRepo: string;
+  forkRepo: string;
+  sourceRepo: string;
+  registryId: string;
+  tag: string;
+  version: string;
+  commitSha: string;
+  maxPages: number;
+}): Promise<AutomationHistory> {
+  const { client, upstreamRepo, forkRepo, tag, maxPages } = options;
+
+  const refsRes = await client.getPaginatedArray<{ ref?: unknown } | null>(
+    `/repos/${forkRepo}/git/matching-refs/heads/poolside/update-`,
+    maxPages,
+  );
+  if (!refsRes.ok && !refsRes.notFound) {
+    return { kind: "unknown", side: "fork", reason: `Failed to list earlier update branches: ${refsRes.reason}` };
+  }
+  for (const item of refsRes.ok ? refsRes.items : []) {
+    if (typeof item?.ref !== "string") {
+      return { kind: "unknown", side: "fork", reason: "Branch list returned a malformed item." };
+    }
+    const match = /^refs\/heads\/poolside\/update-(v[0-9.]+)-[0-9a-f]{40}$/.exec(item.ref);
+    const earlier = match ? validateStableTag(match[1]) : null;
+    if (!earlier?.ok) continue;
+    const order = compareStableVersions(earlier.version, options.version);
+    if (order >= 0) {
+      return {
+        kind: "prior_attempt",
+        reason:
+          order === 0
+            ? `An update branch for ${tag} already exists (${item.ref}); automation never retries a tag. Use manual judgment.`
+            : `An update branch for newer ${earlier.tag} exists while the latest release is ${tag}; a withdrawn release needs manual judgment.`,
+      };
+    }
+  }
+
+  const tagRe = new RegExp(`(^|[^0-9A-Za-z.])${escapeRegex(tag)}(?![0-9A-Za-z-]|\\.[0-9])`);
+  const searches = [
+    { query: `repo:${upstreamRepo} is:issue "${options.commitSha}"`, filterByTag: false },
+    { query: `repo:${upstreamRepo} is:pr "${tag}" poolside`, filterByTag: true },
+    { query: `repo:${upstreamRepo} is:issue "${tag}" poolside`, filterByTag: true },
+  ];
+  for (const search of searches) {
+    const res = await client.getJson<{
+      total_count?: unknown;
+      incomplete_results?: unknown;
+      items?: unknown;
+    }>(`/search/issues?q=${encodeURIComponent(search.query)}&per_page=100`);
+    if (
+      !res.ok ||
+      res.data.incomplete_results !== false ||
+      !Array.isArray(res.data.items) ||
+      typeof res.data.total_count !== "number" ||
+      res.data.total_count > res.data.items.length
+    ) {
+      return {
+        kind: "unknown",
+        side: "upstream",
+        reason: res.ok
+          ? "Upstream history search returned incomplete or malformed results."
+          : `Upstream history search failed: ${res.reason}`,
+      };
+    }
+    for (const raw of res.data.items as Array<RawGitHubIssue | null>) {
+      if (!raw || typeof raw.number !== "number" || typeof raw.title !== "string") {
+        return { kind: "unknown", side: "upstream", reason: "Upstream history search returned an unexpected item." };
+      }
+      if (search.filterByTag) {
+        const text = `${raw.title}\n${typeof raw.body === "string" ? raw.body : ""}`;
+        const aboutPlugin =
+          containsSourceRepo(text, options.sourceRepo) || containsRegistryId(text, options.registryId);
+        if (!aboutPlugin || !tagRe.test(text)) continue;
+      }
+      return {
+        kind: "prior_attempt",
+        reason: `Upstream #${raw.number} already covers ${tag}; automation never recreates a submission. Use manual judgment.`,
+      };
+    }
+  }
+  return { kind: "clear" };
+}
+
 export function gitBlobSha1(content: string): string {
   const bytes = Buffer.from(content, "utf8");
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
@@ -2460,7 +2612,9 @@ export function renderStepSummary(result: SubmissionPreparationResult): string {
       ? "Dry-run (`workflow_dispatch`)"
       : result.mode === "manual_recovery"
         ? "Manual version-bound recovery (`workflow_dispatch`)"
-        : "Release published (`release`)";
+        : result.mode === "scheduled_reconcile"
+          ? "Scheduled reconciliation (`schedule`)"
+          : "Release published (`release`)";
 
   const lines: string[] = [
     "## Paseo Registry Submission Check",
@@ -2602,6 +2756,15 @@ function extractExactRefFromLookup(
   return { found: false };
 }
 
+const SCHEDULED_SKIPS: ReadonlySet<UpdatePrStatus> = new Set([
+  "duplicate_closed",
+  "blocked_branch_exists",
+  "blocked_prior_attempt",
+  "blocked_stale_release",
+  "blocked_missing_token",
+  "blocked_fork_missing",
+]);
+
 export async function openUpstreamUpdatePr(options: {
   mode: WorkflowMode;
   sourceRepo: string;
@@ -2623,6 +2786,8 @@ export async function openUpstreamUpdatePr(options: {
   fetchImpl?: WriteFetchLike;
   timeoutMs?: number;
   maxUpstreamPages?: number;
+  /** Run every read-only eligibility check and stop before the PAT is needed. */
+  preflightOnly?: boolean;
 }): Promise<UpdatePrResult> {
   const expectedSourceRepo = options.expectedSourceRepo ?? DEFAULT_SOURCE_REPO;
   const upstreamRepo = options.upstreamRepo ?? DEFAULT_UPSTREAM_REPO;
@@ -2636,9 +2801,19 @@ export async function openUpstreamUpdatePr(options: {
   // Manual fallback is offered only while it is proven that nothing was written and
   // no submission exists: set after the preflight, cleared before the first write.
   let safeFallbackUrl: string | undefined;
+  let writeAttempted = false;
+  const beginWrite = () => {
+    writeAttempted = true;
+    safeFallbackUrl = undefined;
+  };
+  const automatic = options.mode === "release" || options.mode === "scheduled_reconcile";
   const finish = (res: UpdatePrResult): UpdatePrResult => ({
     ...res,
     ...(safeFallbackUrl && res.exitCode === 1 ? { fallbackSubmissionUrl: safeFallbackUrl } : {}),
+    // An hourly run that changes nothing because a person has to act is a skip, not a failure.
+    ...(options.mode === "scheduled_reconcile" && !writeAttempted && SCHEDULED_SKIPS.has(res.status)
+      ? { exitCode: 0 as const }
+      : {}),
     reason: redactSecrets(res.reason, secretsToRedact),
     ...(res.prBody ? { prBody: redactSecrets(res.prBody, secretsToRedact) } : {}),
   });
@@ -2871,6 +3046,34 @@ export async function openUpstreamUpdatePr(options: {
     previousTag: recordUpdate.previousTag,
   };
 
+  // Automatic modes submit only the newest release, and only past a known approved tag.
+  if (automatic) {
+    if (!recordUpdate.previousTag) {
+      return finish({
+        ...recordContext,
+        status: "blocked_upstream_record_changed",
+        exitCode: 1,
+        reason: "Approved upstream record has no tag, so a newer version cannot be proven.",
+      });
+    }
+    const newest = await selectLatestStableRelease({
+      client: readClient,
+      sourceRepo: sourceCheck.full,
+      maxPages,
+    });
+    if (!newest.ok) {
+      return finish({ ...recordContext, status: "unknown_source", exitCode: 1, reason: newest.reason });
+    }
+    if (newest.latest?.tag !== resolved.tag) {
+      return finish({
+        ...recordContext,
+        status: "skipped_not_latest",
+        exitCode: 0,
+        reason: `${resolved.tag} is not the latest published stable release (${newest.latest?.tag ?? "none listed"}); a later scheduled run takes the latest.`,
+      });
+    }
+  }
+
   // 6. Duplicate & collision guards (read-only, before the PAT is used at all).
   const existing = await inspectExistingSubmission({
     client: readClient,
@@ -2907,6 +3110,40 @@ export async function openUpstreamUpdatePr(options: {
       status: existing.side === "fork" ? "unknown_fork_state" : "unknown_upstream",
       exitCode: 1,
       reason: existing.reason,
+    });
+  }
+  if (automatic) {
+    const history = await inspectAutomationHistory({
+      client: readClient,
+      upstreamRepo: upstreamCheck.full,
+      forkRepo: forkCheck.full,
+      sourceRepo: sourceCheck.full,
+      registryId,
+      tag: resolved.tag,
+      version: resolved.version,
+      commitSha: resolved.commitSha,
+      maxPages,
+    });
+    if (history.kind !== "clear") {
+      return finish({
+        ...recordContext,
+        status:
+          history.kind === "prior_attempt"
+            ? "blocked_prior_attempt"
+            : history.side === "fork"
+              ? "unknown_fork_state"
+              : "unknown_upstream",
+        exitCode: 1,
+        reason: history.reason,
+      });
+    }
+  }
+  if (options.preflightOnly) {
+    return finish({
+      ...recordContext,
+      status: "ready_to_submit",
+      exitCode: 0,
+      reason: `${resolved.tag} (${resolved.commitSha}) is the latest release, newer than the approved record, with no open or earlier submission.`,
     });
   }
   safeFallbackUrl = buildFallbackManualSubmissionUrl(
@@ -3080,7 +3317,7 @@ export async function openUpstreamUpdatePr(options: {
       );
     }
 
-    safeFallbackUrl = undefined;
+    beginWrite();
     const syncRes = await writeClient.postJson<{ merge_type?: unknown }>(
       `/repos/${forkCheck.full}/merge-upstream`,
       { branch: DEFAULT_UPSTREAM_BASE_BRANCH },
@@ -3109,7 +3346,7 @@ export async function openUpstreamUpdatePr(options: {
   }
 
   // 11. Create exact deterministic branch on fork (POST only; never force-push, never retry).
-  safeFallbackUrl = undefined;
+  beginWrite();
   const createRefRes = await writeClient.postJson<{
     ref?: unknown;
     object?: { sha?: unknown };
@@ -3312,13 +3549,83 @@ export async function openUpstreamUpdatePr(options: {
   });
 }
 
+export interface ReconcilePlan {
+  status: "candidate" | "skip" | "error";
+  exitCode: 0 | 1;
+  reason: string;
+  releaseTag?: string;
+  commitSha?: string;
+}
+
+// Cheap read-only decision made before any dependency install and without the PAT.
+export async function planReconciliation(options: {
+  sourceRepo: string;
+  readToken?: string;
+  fetchImpl?: WriteFetchLike;
+  maxPages?: number;
+}): Promise<ReconcilePlan> {
+  const readFetch: FetchLike | undefined = options.fetchImpl
+    ? (url, init) => options.fetchImpl!(url, init)
+    : undefined;
+  const client = new GitHubReadOnlyClient({ token: options.readToken, fetchImpl: readFetch });
+  const error = (reason: string): ReconcilePlan => ({ status: "error", exitCode: 1, reason });
+  const skip = (reason: string): ReconcilePlan => ({ status: "skip", exitCode: 0, reason });
+
+  const newest = await selectLatestStableRelease({
+    client,
+    sourceRepo: options.sourceRepo,
+    maxPages: options.maxPages,
+  });
+  if (!newest.ok) return error(newest.reason);
+  if (!newest.latest) return skip("No published stable release exists.");
+
+  const resolved = await resolveStableRelease({
+    client,
+    sourceRepo: options.sourceRepo,
+    tag: newest.latest.tag,
+  });
+  if (!resolved.ok || !resolved.resolved) return error(resolved.reason);
+
+  const check = await openUpstreamUpdatePr({
+    mode: "scheduled_reconcile",
+    preflightOnly: true,
+    sourceRepo: options.sourceRepo,
+    tag: resolved.resolved.tag,
+    expectedCommit: resolved.resolved.commitSha,
+    readToken: options.readToken,
+    fetchImpl: options.fetchImpl,
+    maxUpstreamPages: options.maxPages,
+  });
+  if (check.status !== "ready_to_submit") {
+    return check.exitCode === 0
+      ? skip(`${check.status}: ${check.reason}`)
+      : error(`${check.status}: ${check.reason}`);
+  }
+
+  const fork = await client.getJson<unknown>(`/repos/${DEFAULT_FORK_REPO}`);
+  if (!fork.ok) {
+    return fork.kind === "not_found"
+      ? skip(`Initial setup is incomplete: ${DEFAULT_FORK_REPO} does not exist.`)
+      : error(`Unable to check ${DEFAULT_FORK_REPO}: ${fork.reason}`);
+  }
+  return {
+    status: "candidate",
+    exitCode: 0,
+    reason: check.reason,
+    releaseTag: resolved.resolved.tag,
+    commitSha: resolved.resolved.commitSha,
+  };
+}
+
 export function renderUpdatePrStepSummary(result: UpdatePrResult): string {
   const modeLabel =
     result.mode === "manual_recovery"
       ? "Manual version-bound recovery (`workflow_dispatch`)"
       : result.mode === "workflow_dispatch_dry_run"
         ? "Dry-run (`workflow_dispatch`)"
-        : "Release published (`release`)";
+        : result.mode === "scheduled_reconcile"
+          ? "Scheduled reconciliation (`schedule`)"
+          : "Release published (`release`)";
 
   const lines: string[] = [
     "## Paseo Registry Direct Update PR",
@@ -3455,7 +3762,9 @@ export async function runCli(
       ? isRecovery
         ? "manual_recovery"
         : "workflow_dispatch_dry_run"
-      : "release";
+      : eventName === "schedule"
+        ? "scheduled_reconcile"
+        : "release";
   const sourceRepo = flags["source-repo"] ?? env.GITHUB_REPOSITORY ?? DEFAULT_SOURCE_REPO;
   const tag = flags.tag ?? env.RELEASE_TAG ?? "";
   const eventRef = flags["event-ref"] ?? env.GITHUB_REF;
@@ -3538,13 +3847,39 @@ export async function runCli(
     return result.exitCode;
   }
 
+  if (command === "reconcile") {
+    const plan = await planReconciliation({
+      sourceRepo,
+      readToken: token,
+      fetchImpl: deps?.fetchImpl as WriteFetchLike | undefined,
+    });
+    writeOutputFile(
+      {
+        status: plan.status,
+        ...(plan.releaseTag && plan.commitSha
+          ? { release_tag: plan.releaseTag, commit_sha: plan.commitSha }
+          : {}),
+      },
+      env.GITHUB_OUTPUT,
+    );
+    writeSummaryFile(
+      redactSecrets(
+        `## Paseo Release Reconciliation\n\n- **Status:** \`${plan.status}\`\n- **Details:** ${plan.reason}\n`,
+        secretsToRedact,
+      ),
+      env.GITHUB_STEP_SUMMARY,
+    );
+    stdout(JSON.stringify(plan, null, 2));
+    return plan.exitCode;
+  }
+
   if (command === "open-pr") {
-    if (eventName !== "release" && eventName !== "workflow_dispatch") {
+    if (eventName !== "release" && eventName !== "workflow_dispatch" && eventName !== "schedule") {
       const blocked: UpdatePrResult = {
         status: "blocked_invalid_input",
         mode: "workflow_dispatch_dry_run",
         exitCode: 1,
-        reason: `Refused open-pr for unsupported event "${sanitizeForDisplay(eventName || "unset")}" (only "release" or explicit recovery "workflow_dispatch" is permitted).`,
+        reason: `Refused open-pr for unsupported event "${sanitizeForDisplay(eventName || "unset")}" (only "release", "schedule" or explicit recovery "workflow_dispatch" is permitted).`,
       };
       writeSummaryFile(
         redactSecrets(renderUpdatePrStepSummary(blocked), secretsToRedact),
@@ -3553,12 +3888,15 @@ export async function runCli(
       stderr(JSON.stringify(blocked, null, 2));
       return 1;
     }
-    if (mode === "manual_recovery" && env.GITHUB_REF !== TRUSTED_RECOVERY_REF) {
+    if (
+      (mode === "manual_recovery" || mode === "scheduled_reconcile") &&
+      env.GITHUB_REF !== TRUSTED_RECOVERY_REF
+    ) {
       const blocked: UpdatePrResult = {
         status: "blocked_invalid_input",
         mode,
         exitCode: 1,
-        reason: `Refused manual recovery from ref "${sanitizeForDisplay(env.GITHUB_REF || "unset")}"; dispatch it from "${TRUSTED_RECOVERY_REF}".`,
+        reason: `Refused ${mode} from ref "${sanitizeForDisplay(env.GITHUB_REF || "unset")}"; it runs only from "${TRUSTED_RECOVERY_REF}".`,
       };
       writeSummaryFile(
         redactSecrets(renderUpdatePrStepSummary(blocked), secretsToRedact),
@@ -3593,7 +3931,7 @@ export async function runCli(
     return result.exitCode;
   }
 
-  stderr("Usage: node scripts/paseo-submission.ts <resolve|prepare|open-pr> [options]");
+  stderr("Usage: node scripts/paseo-submission.ts <resolve|prepare|reconcile|open-pr> [options]");
   return 2;
 }
 
