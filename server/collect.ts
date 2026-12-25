@@ -237,15 +237,13 @@ export function collect(
       if (!h || w === null || wr === null || wr <= now || observed < h.last)
         continue;
       long.count = h.count;
-      const last = h.segments.at(-1);
-      if (last && !last.bad)
-        long.scale = estimate(h, {
-          time: observed,
-          f: f ?? 0,
-          w,
-          fr: fr ?? 0,
-          wr,
-        });
+      long.scale = estimate(h, {
+        time: observed,
+        f: f ?? 0,
+        w,
+        fr: fr ?? 0,
+        wr,
+      });
     }
   }
   return { checked: now, failed: false, storageError: false, cards };

@@ -84,7 +84,10 @@ export function estimate(h: History, p: Point): Scale | null {
     checks: Probe[] = [],
     prefixes: Probe[] = [];
   let chain: Segment[] = [];
-  for (const s of h.segments) {
+  // A contradicted latest window is no evidence, not even its frozen prefix.
+  // Earlier windows still carry the long-term scale.
+  const sampled = h.segments.at(-1)?.bad ? h.segments.slice(0, -1) : h.segments;
+  for (const s of sampled) {
     const r = probe([s]);
     if (r.df <= r.qf || r.dw < -r.qw || (r.df < 10 && r.dw <= 0)) {
       if (r.df !== 0 || r.dw !== 0 || s.bad) chain = [];

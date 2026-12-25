@@ -238,3 +238,115 @@ for (const c of pipeline.server) {
       ]);
   });
 }
+
+// A reading that goes backwards marks the latest segment bad. Entries take the
+// shape of `paseo usage ls --json` and go through to the frame script.
+function contradicted(past: number[][] | null, latest: number[][]) {
+  const state: Store = {};
+  let view!: ReturnType<typeof collect>;
+  const send = (time: number, reset: number, [f, w]: number[]) =>
+    (view = collect(
+      [
+        {
+          id: "claude:synthetic",
+          sourceId: "claude",
+          sourceLabel: "Claude",
+          successfulAt: iso(time),
+          report: {
+            status: "available",
+            planLabel: "plan",
+            observedAt: iso(time),
+            windows: [
+              {
+                id: "five_hour",
+                label: "5-hour",
+                durationSeconds: 18000,
+                usedPct: f,
+                remainingPct: 100 - f,
+                resetsAt: iso(reset),
+              },
+              {
+                id: "weekly",
+                label: "Weekly",
+                durationSeconds: 604800,
+                usedPct: w,
+                remainingPct: 100 - w,
+                resetsAt: iso(weekReset),
+              },
+            ],
+          },
+        },
+      ],
+      state,
+      time,
+    ));
+  const before = now - 18000000;
+  past?.forEach((r, i) => send(before + i * 60000, before + 3600000, r));
+  latest.forEach((r, i) =>
+    send(now - (latest.length - 1 - i) * 60000, fiveReset, r),
+  );
+  assert.equal(Object.values(state)[0].segments.at(-1)!.bad, true);
+  const screen = (at = now) => {
+    const ui = runScript("en-US", at);
+    ui.send({
+      type: "poolside",
+      doc: project(view, [], at),
+      displayAs: "used",
+    });
+    const row = byClass(ui.app, "row")[1];
+    return {
+      ...read(row, true, "en"),
+      popup: byClass(row, "act-detail-line").map((n) => n.textContent),
+    };
+  };
+  return { meter: view.cards[0].meters[1], screen };
+}
+const past = [[0, 5], [80, 21]];
+// The latest window moves, then its 5h reading drops.
+const inProgress = [[0, 30], [50, 45], [10, 46]];
+
+test("a bad latest window keeps the weekly estimate of earlier windows", () => {
+  const { meter, screen } = contradicted(past, inProgress);
+  // 16pp over 80pp. The bad window's own 15 over 50 does not move it.
+  assert.equal(Math.round(meter.scale!.size * 100) / 100, 20);
+  assert.equal(meter.scale!.anchor, null);
+  assert.equal(meter.scale!.basis, undefined);
+  const got = screen();
+  assert.equal(got.count, "2.7/5");
+  assert.ok(got.cuts.length > 0);
+  assert.deepEqual(got.rail, [34, 20]); // Remaining bar: the next 20pp from 46
+  assert.equal(got.stripe, null);
+  assert.equal(got.line, null);
+  assert.equal(got.note, "The outline is an estimate, not measured use");
+  const stale = screen(now + 1500000);
+  assert.equal(stale.rail, null);
+  assert.equal(stale.count, "2.7/5");
+  assert.ok(stale.cuts.length > 0);
+});
+
+test("a bad latest window that is used up claims no measured use", () => {
+  const { screen } = contradicted(past, [...inProgress, [100, 55]]);
+  const got = screen();
+  assert.equal(got.rail, null);
+  assert.equal(got.stripe, null);
+  assert.equal(got.line, "This 5h is used up: weekly usage not measured");
+  assert.equal(got.count, "2.3/5");
+});
+
+for (const [name, history] of [
+  ["no earlier window", null],
+  ["an earlier window without movement", [[0, 30], [0, 30]]],
+] as const) {
+  test("a bad latest window with " + name + " stays unmeasured", () => {
+    const { meter, screen } = contradicted(
+      history && history.map((r) => [...r]),
+      inProgress,
+    );
+    assert.equal(meter.scale, null);
+    const got = screen();
+    assert.equal(got.count, null);
+    assert.equal(got.rail, null);
+    assert.deepEqual(got.cuts, []);
+    assert.match(got.popup.join(), /Weekly ruler: gathering evidence/);
+  });
+}
