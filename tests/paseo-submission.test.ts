@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath, URL as NodeURL } from "node:url";
 import {
   buildSourceUrls,
   buildSubmissionIssueUrl,
@@ -852,6 +853,27 @@ test("upstream lookup failure, rate limit, malformed data, and truncated paginat
     assert.equal(result.status, "unknown_upstream");
     assert.equal(result.submissionUrl, undefined);
   }
+
+  // Request timeout aborts via AbortController and fails safe as network_error
+  {
+    let aborted = false;
+    const client = new GitHubReadOnlyClient({
+      timeoutMs: 25,
+      fetchImpl: (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => {
+            aborted = true;
+            reject(new Error("aborted on timeout"));
+          });
+        }),
+    });
+    const res = await client.getJson("/repos/getpaseo/plugins/issues?state=open&per_page=100");
+    assert.equal(res.ok, false);
+    assert.equal(aborted, true);
+    if (!res.ok) {
+      assert.equal(res.kind, "network_error");
+    }
+  }
 });
 
 test("release checkout verifier enforces private:true, version match, manifest identity, and HEAD pin", (t) => {
@@ -906,9 +928,8 @@ test("release checkout verifier enforces private:true, version match, manifest i
 });
 
 test("workflow YAML enforces strict trigger, fork, permission, secret-scope, pinning, and no-write security", () => {
-  const workflowPath = new URL(
-    "../.github/workflows/paseo-release-submission.yml",
-    import.meta.url,
+  const workflowPath = fileURLToPath(
+    new NodeURL("../.github/workflows/paseo-release-submission.yml", import.meta.url),
   );
   const yaml = readFileSync(workflowPath, "utf8");
 
@@ -985,7 +1006,7 @@ test("workflow YAML enforces strict trigger, fork, permission, secret-scope, pin
 
   // 10. Verify repository package.json still keeps private: true (no npm switch)
   const repoPkg = JSON.parse(
-    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    readFileSync(fileURLToPath(new NodeURL("../package.json", import.meta.url)), "utf8"),
   ) as { private?: unknown };
   assert.equal(repoPkg.private, true);
 });

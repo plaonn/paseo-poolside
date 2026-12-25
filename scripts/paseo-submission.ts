@@ -335,45 +335,61 @@ export class GitHubReadOnlyClient {
       headers.Authorization = `Bearer ${this.token}`;
     }
 
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+    timer.unref?.();
+
     let response: FetchResponseLike;
+    let rawText: string;
     try {
       response = await this.fetchImpl(targetUrl.toString(), {
         method: "GET",
         headers,
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: controller.signal,
       });
+
+      if (response.status === 404) {
+        return {
+          ok: false,
+          status: 404,
+          kind: "not_found",
+          reason: `GitHub API returned 404 for ${targetUrl.pathname}.`,
+        };
+      }
+
+      if (!response.ok) {
+        const remaining = response.headers.get("x-ratelimit-remaining");
+        const rateHint =
+          remaining === "0" || response.status === 429 ? " (rate limited)" : "";
+        return {
+          ok: false,
+          status: response.status,
+          kind: "http_error",
+          reason: `GitHub API returned HTTP ${response.status}${rateHint} for ${targetUrl.pathname}.`,
+        };
+      }
+
+      rawText = await response.text();
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = timedOut
+        ? `Request timed out after ${this.timeoutMs}ms`
+        : error instanceof Error
+          ? error.message
+          : String(error);
       return {
         ok: false,
         status: 0,
         kind: "network_error",
         reason: `Network request failed for ${targetUrl.pathname}: ${sanitizeForDisplay(message)}`,
       };
+    } finally {
+      clearTimeout(timer);
     }
 
-    if (response.status === 404) {
-      return {
-        ok: false,
-        status: 404,
-        kind: "not_found",
-        reason: `GitHub API returned 404 for ${targetUrl.pathname}.`,
-      };
-    }
-
-    if (!response.ok) {
-      const remaining = response.headers.get("x-ratelimit-remaining");
-      const rateHint =
-        remaining === "0" || response.status === 429 ? " (rate limited)" : "";
-      return {
-        ok: false,
-        status: response.status,
-        kind: "http_error",
-        reason: `GitHub API returned HTTP ${response.status}${rateHint} for ${targetUrl.pathname}.`,
-      };
-    }
-
-    const rawText = await response.text();
     try {
       const data = JSON.parse(rawText) as T;
       return { ok: true, status: response.status, data, headers: response.headers };
