@@ -15,11 +15,12 @@ The server plugin polls the host's Paseo CLI every minute and pairs unambiguous 
 - Requires the `paseo` CLI on the daemon's `PATH` or configured through `PASEO_CLI`.
 - Enable plugins on the target host, then enable **Poolside (Header)**, **Poolside (Footer)**, or both in **Settings → Sidebar** on each device.
 - Open the gear menu in the **Poolside** dialog to set **Percentages** (**Remaining** or **Used**). Choose **Plugin settings → Sidebar** to toggle **One-line summary**. Both options are saved per host and shared across connected clients.
+- **Plugin settings → Refresh** holds **Refresh after a limit resets**, on by default.
 
 ## Capabilities, data access, and limitations
 
-- **Local commands**: Runs `paseo --home <home> usage ls --json` at startup and once per minute on the daemon host. Only pressing a refresh button triggers forced provider refreshes (`usage ls --refresh --json` for all accounts, or `usage inspect <report-id> --refresh --json` for a single card).
-- **Local storage**: Saves paired measurement history in `<paseo-home>/plugin-data/poolside/history-v1.json` (up to 80 segments per pair, pruned after 14 days) and card order in `card-order.json` using SHA-256 hashed identifiers. Saves display options and pin overrides in Paseo host settings.
+- **Local commands**: Runs `paseo --home <home> usage ls --json` at startup and once per minute on the daemon host. Forced provider refreshes happen when you press a refresh button (`usage ls --refresh --json` for all accounts, or `usage inspect <report-id> --refresh --json` for a single card) and, unless turned off, once per report just after an announced five-hour or weekly reset (`usage inspect`, including manual-only sources).
+- **Local storage**: Saves paired measurement history in `<paseo-home>/plugin-data/poolside/history-v1.json` (up to 80 segments per pair, pruned after 14 days), card order in `card-order.json` and scheduled reset reads in `reset-v1.json` using SHA-256 hashed identifiers. Saves display options and pin overrides in Paseo host settings.
 - **Privacy and network**: Poolside has no external upload endpoint, never starts agents, and never sends model prompts. Its isolated HTML detail view has no network access or browser storage. Provider-supplied account labels (such as email addresses) and display details are shown in the usage dialog but excluded from disk history, card order, and pin settings.
 - **Estimation limits**: Weekly scales are measurements derived from observed deltas, not provider guarantees. Weak or single-sample estimates withhold ruler cuts, and measured cuts stay until the weekly reset. The 20-minute observation freshness window gates the active five-hour interval, time markers and run-out forecasts, while last reported allowances stay visible until their own resets.
 - **Built-in compatibility**: Poolside does not modify Paseo's built-in Usage row or built-in usage preferences.

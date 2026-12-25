@@ -1,5 +1,6 @@
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
-import { display, pins } from "./shared/display";
+import { autoRefresh, display, pins } from "./shared/display";
+import { openResets, resetScheduler } from "./server/reset";
 import { openOrder } from "./server/order";
 import { openHistory } from "./server/storage";
 import { homedir } from "node:os";
@@ -10,10 +11,12 @@ import { readView, saveOrder, refreshUsage } from "./shared/report";
 export default function contribute(server: PluginServerContext) {
   server.registerSettings(display);
   server.registerSettings(pins);
+  const automatic = server.registerSettings(autoRefresh);
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
   const dir = join(home, "plugin-data", "poolside");
   const { history, save } = openHistory(dir);
   const stop = new AbortController();
+  let resets: ReturnType<typeof resetScheduler> | undefined;
   const usage = sampler(
     history,
     save,
@@ -30,6 +33,18 @@ export default function contribute(server: PluginServerContext) {
       return JSON.parse(stdout);
     },
     stop.signal,
+    () => resets?.sampled(),
+  );
+  const value = (state: Awaited<ReturnType<typeof automatic.read>>) =>
+    state.status === "ready" ? state.values.afterReset : undefined;
+  resets = resetScheduler(
+    openResets(dir),
+    usage,
+    async () => value(await automatic.read()),
+    stop.signal,
+  );
+  const unsubscribe = automatic.subscribe((state) =>
+    resets.apply(value(state)),
   );
   const order = openOrder(dir);
   server.handle(readView, ({ detail }) => ({
@@ -42,10 +57,12 @@ export default function contribute(server: PluginServerContext) {
   server.handle(saveOrder, ({ keys }) => ({
     saved: order.save(keys, usage.read(true).cards),
   }));
+  void resets.reload();
   void usage.poll();
   const timer = setInterval(() => void usage.poll(), 60000);
   return () => {
     clearInterval(timer);
+    unsubscribe();
     stop.abort();
   };
 }

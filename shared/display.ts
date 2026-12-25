@@ -15,6 +15,14 @@ export const display = defineSettings({
   }),
 });
 
+// Separate from display options, so saving those can never drop this choice.
+export const autoRefresh = defineSettings({
+  id: "poolside-refresh",
+  scope: "host",
+  version: 1,
+  schema: z.object({ afterReset: z.boolean().default(true) }),
+});
+
 // Exceptions to the default selection (all windows, no balances).
 export const pins = defineSettings({
   id: "poolside-pins",

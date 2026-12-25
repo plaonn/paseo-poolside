@@ -50,13 +50,22 @@ Both sidebar entries show the remaining percentages for each pool and add neutra
 
 ## Collection and privacy
 
-The server plugin runs a normal `paseo usage ls --json` at startup and every minute, including while the panel is closed. It targets the daemon home. Paseo may fetch automatic sources after cache expiry. Manual sources can remain unfetched. Only pressing a refresh button requests a forced refresh. The top button runs `usage ls --refresh --json` for all reports, including manual sources. The card button uses `usage inspect <report-id> --refresh --json`. Paseo 0.21.3 performs a normal list before refreshing that report. These requests can contact providers. Poolside never starts an agent or sends a model prompt. The sidebar and detail screen otherwise read the host's in-memory view. If a fetch fails, the card can show Paseo's last successful reading with a warning. Retained data never advances the scale.
+The server plugin runs a normal `paseo usage ls --json` at startup and every minute, including while the panel is closed. It targets the daemon home. Paseo may fetch automatic sources after cache expiry. Manual sources can remain unfetched. A forced refresh is requested when you press a refresh button, or once after a limit resets (see below). The top button runs `usage ls --refresh --json` for all reports, including manual sources. The card button uses `usage inspect <report-id> --refresh --json`. Paseo 0.21.3 performs a normal list before refreshing that report. These requests can contact providers. Poolside never starts an agent or sends a model prompt. The sidebar and detail screen otherwise read the host's in-memory view. If a fetch fails, the card can show Paseo's last successful reading with a warning. Retained data never advances the scale.
 
 The legacy public SDK list omits report IDs, per-report success times and unfetched reports. Poolside uses the common CLI instead. It pairs one unambiguous 5h and 7d window per report. Multi-pool reports require a verified mapping. The only exception table comes from the dashboard and matches Antigravity's separate Gemini and third-party window IDs. Unknown combinations still show individual meters.
 
 Only a newer provider observation (or successful fetch timestamp if observation time is absent) advances paired history. Changing reset times split measurements. Saturated endpoints and discontinuities do not become consumption deltas. Different reports, plans and window IDs have separate histories.
 
 History lives in `plugin-data/poolside/history-v1.json` under the host's Paseo home. The file contains hashed keys, numerical segment endpoints, flags and sample counts. It retains up to 80 segments per pair and prunes segments older than 14 days on successful reads. Counts are cumulative while a pair is retained. Treat usage timing as private. Clients on this host can see provider labels, plans, filtered icons, balances and meters. The detail screen also shows provider-supplied account labels (which may be email addresses) and display details. Be mindful of this when sharing screenshots. Poolside keeps these labels out of its history, order file and pin preferences. Pins use hashed report and item keys in host settings. Poolside excludes raw report IDs, authentication inputs, raw errors and CLI dumps from the view. Poolside has no external upload endpoint.
+
+## Refresh after a reset
+
+**Plugin settings → Refresh → Refresh after a limit resets** is on by default, including for existing installs, and is saved per host. About 30 seconds after an announced five-hour or weekly reset, Poolside runs `usage inspect <report-id> --refresh --json` once for that report. This includes manual-only sources such as Antigravity, whose provider asks for usage to be read only on request. Turn the setting off if you don't want that.
+
+- Only a future reset seen on a window with usage above zero is scheduled. Unused, undated, errored and deferred readings schedule nothing. A changed reset moves the read and a cleared one cancels it. Monthly windows and balances are not included.
+- Five-hour and weekly resets within two minutes of each other share one read. If a poll or manual refresh already shows the new window, no extra read is made.
+- A failed read is not retried. While the regular poll is failing, or a report is errored or deferred, the read waits.
+- A reset that passed while the plugin was stopped or the machine slept is read at most once on return. Turning the setting off drops scheduled reads, and turning it on does not replay past resets.
 
 ## Remove
 
