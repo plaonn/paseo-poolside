@@ -238,8 +238,9 @@ test("used mode mirrors 5h pace, weekly ruler, active slot and labels while keep
   assert.equal(byClass(koRows[0], "blocked")[0].style.left, "50%");
   assert.equal(byClass(koRows[0], "blocked")[0].style.width, "50%");
   assert.equal(byClass(koRows[1], "row-pct")[0].textContent, "94% 사용됨");
-  assert.equal(byClass(koRows[1], "slot")[0].style.left, "94%");
-  assert.equal(byClass(koRows[1], "slot")[0].style.width, "6%");
+  assert.equal(byClass(koRows[1], "slot")[0].style.left, "90%");
+  assert.equal(byClass(koRows[1], "slot")[0].style.width, "10%");
+  assert.equal(byClass(koRows[1], "slot-rem").length, 0);
   assert.equal(byClass(koRows[1], "stripe")[0].style.left, "94%");
   assert.equal(byClass(koRows[1], "stripe")[0].style.width, "6%");
 

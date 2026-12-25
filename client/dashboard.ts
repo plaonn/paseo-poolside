@@ -505,12 +505,12 @@ function isPreliminary(r) {
 // The ruler's own 5h window, only while this reading belongs to its current clock.
 function currentFive(a, r, nowMs) {
   const fives = (a.windows || []).filter(x => x && x.id === r.fiveHourId);
-  if (fives.length !== 1 || fiveHourElapsed(fives[0], nowMs) == null) return null;
+  if (fives.length !== 1 || fives[0].expired || fiveHourElapsed(fives[0], nowMs) == null) return null;
   const w = fives[0];
   const left = w.remainingPct ?? (num(w.usedPct) ? 100 - w.usedPct : null);
   const seen = Date.parse(a.observedAt || a.successfulAt || "");
   const start = Date.parse(w.resetsAt) - FIVE_HOUR_S * 1000;
-  if (!num(left) || !(seen >= start - RESET_TOLERANCE_MS)) return null;
+  if (!num(left) || left < 0 || left > 100 || !(seen >= start - RESET_TOLERANCE_MS)) return null;
   return { window: w, left, spent: left <= 0 };
 }
 
@@ -528,6 +528,47 @@ function currentSlot(a, r, weeklyUsed, nowMs) {
   if (weeklyUsed + READING_HALF_STEP < s.openedLow || weeklyUsed - s.openedPct < -1) return null;
   return { opened: s.openedPct, openedLow: s.openedLow, openedHigh: s.openedHigh,
            actual: Math.max(0, weeklyUsed - s.openedPct), spent: five.spent };
+}
+
+// Active 5h window's range on the weekly bar, in used-percent coordinates.
+// Prefers a measured 0% opening (including spent windows and overruns). Without
+// one, places a fresh running window around the current weekly balance from its
+// remaining 5h share f = left / 100: [used - S*(1-f), used + S*f], mirroring to
+// [R - S*f, R + S*(1-f)] in Remaining coordinates.
+function activeRange(a, r, weeklyUsed, nowMs) {
+  if (!a.canEstimate || !num(weeklyUsed)) return null;
+  const slot = currentSlot(a, r, weeklyUsed, nowMs);
+  if (slot) {
+    const start = slot.opened;
+    const end = Math.max(slot.spent ? start : start + r.slotPct, weeklyUsed);
+    const clipStart = clamp(start), clipEnd = clamp(end);
+    return {
+      measured: true,
+      slot,
+      spent: slot.spent,
+      start,
+      end,
+      clipStart,
+      clipEnd,
+      drawn: clipEnd - clipStart > 1e-6,
+    };
+  }
+  const five = currentFive(a, r, nowMs);
+  if (!five || five.spent) return null;
+  const frac = five.left / 100;
+  const start = weeklyUsed - r.slotPct * (1 - frac);
+  const end = weeklyUsed + r.slotPct * frac;
+  const clipStart = clamp(start), clipEnd = clamp(end);
+  return {
+    measured: false,
+    slot: null,
+    spent: false,
+    start,
+    end,
+    clipStart,
+    clipEnd,
+    drawn: clipEnd - clipStart > 1e-6,
+  };
 }
 
 function fmtBound(v, prelim) {
@@ -609,30 +650,26 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null, usedMo
   if (r) {
     const prelim = isPreliminary(r);
     // The weekly scale is independent of the short clock. Only a measured
-    // opening moves the outline or adds a consumed portion. Positions below are
-    // in used-percent coordinates and mirrored for Remaining.
-    const slot = a.canEstimate ? currentSlot(a, r, used, st.nowMs) : null;
+    // opening claims a consumed portion; without one, a fresh running 5h window
+    // is positioned around the current weekly balance from its remaining share.
+    // Positions below are in used-percent coordinates and mirrored for Remaining.
+    const range = activeRange(a, r, used, st.nowMs);
     const five = a.canEstimate ? currentFive(a, r, st.nowMs) : null;
-    const spent = Boolean(five && five.spent);
-    const start = slot ? slot.opened : used;
-    // A spent window ends at the balance. A running one spans the estimate, or
-    // the measured use once that is larger.
-    const end = !slot ? used + r.slotPct : Math.max(spent ? start : start + r.slotPct, used);
     const x = u => usedMode ? u : 100 - u;
-    const lo = Math.min(x(start), x(Math.min(100, end)));
-    const hi = Math.max(x(start), x(Math.min(100, end)));
-    // An aged reading keeps the cuts but cannot place the current window.
-    const drawSlot = a.canEstimate && (slot || !spent) && start < 100 && hi - lo > 1e-6;
+    const drawSlot = Boolean(range && range.drawn);
+    const start = range ? range.start : used;
+    const end = range ? range.end : used;
+    const lo = drawSlot ? Math.min(x(range.clipStart), x(range.clipEnd)) : 0;
+    const hi = drawSlot ? Math.max(x(range.clipStart), x(range.clipEnd)) : 0;
     let hasRulerMarks = false;
     if (r.slotPct >= MIN_CUT_PCT) {
       // Earlier cuts count back from the opening. Later ones count on from where
-      // this window ends, matching the windows left in the row label.
-      const after = slot ? end : used;
+      // this window ends. Without an active range, cuts step away from the balance.
       const marks = [];
       const first = drawSlot ? 0 : 1;
       for (let n = first; start - n * r.slotPct > 0; n++) marks.push(x(start - n * r.slotPct));
-      for (let n = first; after + n * r.slotPct < 100; n++) {
-        const at = x(after + n * r.slotPct);
+      for (let n = first; end + n * r.slotPct < 100; n++) {
+        const at = x(end + n * r.slotPct);
         if (!marks.some(m => Math.abs(m - at) < 1e-6)) marks.push(at);
       }
       for (const at of marks.sort((p, q) => p - q)) {
@@ -650,17 +687,18 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null, usedMo
     if (drawSlot) {
       const remCls = tone === "danger" || tone === "warning" ? "slot-rem " + tone : "slot-rem";
       const stripeCls = tone === "danger" || tone === "warning" ? "stripe " + tone : "stripe";
-      const fives = (a.windows || []).filter(f => f && f.id === r.fiveHourId);
-      const slotE = fives.length === 1 ? fiveHourElapsed(fives[0], st.nowMs) : null;
+      const slotE = five ? fiveHourElapsed(five.window, st.nowMs) : null;
       const span = (cls, from, to) => {
-        const width = Math.min(100, to) - from;
-        if (width > 1e-6) bar.append(pos(el("i", cls), usedMode ? from : 100 - from - width, width));
+        const a0 = clamp(from), a1 = clamp(to);
+        const width = a1 - a0;
+        if (width > 1e-6) bar.append(pos(el("i", cls), usedMode ? a0 : 100 - a1, width));
         return width > 1e-6;
       };
       // The fill holds what is used in Used mode and what is left in Remaining,
       // so consumed and headroom swap their styles between the two.
-      const consumed = () => Boolean(slot) && span(usedMode ? remCls : stripeCls, start, used);
-      const headroom = () => !spent && span(usedMode ? stripeCls : remCls, Math.max(start, used), end);
+      // Estimated ranges never draw a measured consumption stripe.
+      const consumed = () => range.measured && span(usedMode ? remCls : stripeCls, start, used);
+      const headroom = () => !range.spent && span(usedMode ? stripeCls : remCls, Math.max(start, used), end);
       if (usedMode) {
         if (consumed()) bar.className = "bar has-active-slot";
         headroom();
@@ -673,7 +711,7 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null, usedMo
       rail.setAttribute("aria-hidden", "true");
       meter.append(rail);
       hasRulerMarks = true;
-      if (slotE != null && !spent) {
+      if (slotE != null && !range.spent) {
         const paceX = x(start + slotE * r.slotPct);
         if (paceX >= 0 && paceX <= 100) {
           const sp = pos(el("span", "slot-pace"), paceX);
@@ -739,16 +777,17 @@ function poolDetails(a, pool, st, tr) {
         }
         const lo = fmtBound(r.slotLow, prelim), hi = fmtBound(r.slotHigh, prelim);
         weekLines.push(prelim ? tr.slotPrelim(r1(r.slotPct), lo, hi) : tr.slotPrecise(r1(r.slotPct), lo, hi));
-        const slot = fresh ? currentSlot(a, r, wUsed, st.nowMs) : null;
+        const range = fresh ? activeRange(a, r, wUsed, st.nowMs) : null;
         const five = fresh ? currentFive(a, r, st.nowMs) : null;
-        if (slot) {
+        if (range && range.measured) {
+          const slot = range.slot;
           const used = r1(slot.actual), estimate = r1(r.slotPct);
           weekLines.push(slot.spent ? tr.slotSpent(used)
             : slot.actual > r.slotPct ? tr.slotOver(used, estimate) : tr.slotNow(used, estimate));
           weekLines.push(tr.slotRounding(r1(clamp(wUsed - slot.openedHigh)), r1(clamp(wUsed - slot.openedLow))));
         } else if (five && five.spent) {
           weekLines.push(tr.slotSpentUnknown);
-        } else if (fresh && wUsed < 100) {
+        } else if (range && range.drawn) {
           weekLines.push(tr.slotEstimateOnly);
         }
       }
