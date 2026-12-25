@@ -5,114 +5,176 @@ import { collect, type Store } from "../server/collect";
 import { project } from "../client/project";
 import { byClass, runScript, type Node } from "./frame";
 
-const contract = JSON.parse(
-  readFileSync(`${import.meta.dirname}/fixtures/active-range.json`, "utf8"),
-);
+const load = (name: string) =>
+  JSON.parse(
+    readFileSync(`${import.meta.dirname}/fixtures/${name}.json`, "utf8"),
+  );
+const pipeline = load("active-range");
+const shared = load("weekly_active_range");
 const now = Date.UTC(2035, 1, 1);
 const iso = (t: number) => new Date(t).toISOString();
 const fiveReset = now + 9000000,
   weekReset = now + 3 * 86400000;
 
-const round = (n: number) => Math.round(n * 100) / 100;
-function region(row: Node, cls: string, used: boolean) {
+const round = (n: number) => Math.round(parseFloat(String(n)) * 100) / 100;
+// [left, width] on the Remaining bar. Used mode is its mirror image.
+function box(row: Node, cls: string, used: boolean) {
   const [node, extra] = byClass(row, cls);
   assert.equal(extra, undefined, "more than one " + cls);
   if (!node) return null;
   const left = parseFloat(node.style.left),
-    right = left + parseFloat(node.style.width);
-  return used
-    ? [round(left), round(right)]
-    : [round(100 - right), round(100 - left)];
+    width = parseFloat(node.style.width);
+  return [round(used ? 100 - left - width : left), round(width)];
 }
-function read(row: Node, used: boolean) {
-  const count = /([\d.]+)\/([\d.]+)/.exec(
-    byClass(row, "row-slots")[0].textContent,
-  )!;
-  const said = byClass(row, "act-detail-line")
-    .map((n) => /This 5h: ([\d.]+)pp used \(measured/.exec(n.textContent)?.[1])
-    .find((v) => v !== undefined);
+function read(row: Node, used: boolean, lang: "en" | "ko") {
+  const count = byClass(row, "row-slots")[0];
+  const lines = byClass(row, "act-detail-line").map((n) => n.textContent);
+  const at = lines.findIndex((l) => /^(This 5h|이번 5시간)/.test(l));
+  const note = lines.find((l) =>
+    /^(Measured from|The outline|0%에서|테두리는)/.test(l),
+  );
   return {
-    rail: region(row, "slot", used),
-    consumed: region(row, used ? "slot-rem" : "stripe", used),
-    headroom: region(row, used ? "stripe" : "slot-rem", used),
-    slotsLeft: count[1],
-    slotsTotal: count[2],
-    consumedPp: said ?? null,
+    rail: box(row, "slot", used),
+    stripe: box(row, used ? "slot-rem" : "stripe", used),
+    headroom: box(row, used ? "stripe" : "slot-rem", used),
+    paceTick: byClass(row, "slot-pace").length > 0,
+    count: count ? /[\d.]+\/[\d.]+/.exec(count.textContent)![0] : null,
+    line: at < 0 ? null : lines[at],
+    note: note ?? null,
     cuts: byClass(row, "cut")
       .map((n) => parseFloat(n.style.left))
-      .map((x) => round(used ? x : 100 - x))
+      .map((x) => round(used ? 100 - x : x))
       .sort((a, b) => a - b),
   };
 }
 
-for (const c of contract.ui) {
-  test("active range contract: " + c.name, () => {
-    const window = (id: string, seconds: number, reset: number, u: number) => ({
-      id,
-      label: id,
-      durationSeconds: seconds,
-      resetsAt: iso(reset),
-      usedPct: u,
-      remainingPct: u === null ? null : 100 - u,
-      expired: reset <= now,
-    });
-    const five = window(
-      "five",
-      18000,
-      c.fiveReset === "passed" ? now - 60000 : fiveReset,
-      c.fiveUsed,
-    );
-    const account = {
-      source: "claude",
-      orderId: "a",
-      name: "Claude",
-      status: "available",
-      retained: false,
-      canEstimate: c.canEstimate,
-      observedAt: iso(now),
-      windows: [
-        ...(c.fiveReset === "missing" ? [] : [five]),
-        window("week", 604800, weekReset, c.weeklyUsed),
-      ],
-      activity: {
-        rulers: [
-          {
-            weeklyId: "week",
-            fiveHourId: "five",
-            status: "ok",
-            confidence: "precise",
-            slotPct: c.slot.pct,
-            slotLow: c.slot.low,
-            slotHigh: c.slot.high,
-            slot: c.opening && {
-              openedPct: c.opening.pct,
-              openedLow: c.opening.low,
-              openedHigh: c.opening.high,
-              basis: c.opening.basis,
-            },
-          },
-        ],
-      },
+for (const c of shared.cases) {
+  test("shared active range: " + c.name, () => {
+    const d = { ...shared.defaults, ...c };
+    const window = (
+      id: string,
+      seconds: number,
+      usage: number | null,
+      resetIn: number | null,
+      shape: "used" | "remaining",
+    ) => {
+      const expired = resetIn !== null && resetIn <= 0;
+      const value = expired ? null : usage;
+      return {
+        id,
+        label: id,
+        durationSeconds: seconds,
+        resetsAt: resetIn === null ? null : iso(now + resetIn * 1000),
+        usedPct: shape === "used" ? value : null,
+        remainingPct:
+          shape === "remaining" && value !== null ? 100 - value : null,
+        expired,
+      };
     };
-    const ui = runScript("en-US", now);
-    for (const mode of ["used", "remaining"]) {
-      ui.send({
-        type: "poolside",
-        doc: { failed: false, accounts: [account] },
-        displayAs: mode,
-      });
-      const row = byClass(ui.app, "row").at(-1)!;
-      assert.deepEqual(
-        read(row, mode === "used"),
-        { ...c.expect, cuts: [...c.expect.cuts].sort((a, b) => a - b) },
-        mode,
-      );
-    }
+    for (const [locale, lang] of [["en-US", "en"], ["ko-KR", "ko"]] as const)
+      for (const shape of ["used", "remaining"] as const)
+        for (const mode of ["used", "remaining"] as const) {
+          const account = {
+            source: "claude",
+            orderId: "a",
+            name: "Claude",
+            status: "available",
+            retained: false,
+            canEstimate: d.observedAgo <= 1200,
+            observedAt: iso(now - d.observedAgo * 1000),
+            windows: [
+              window("five", 18000, d.fiveUsed, d.fiveResetIn, shape),
+              window("week", 604800, d.weekUsed, d.weekResetIn, shape),
+            ],
+            activity: {
+              rulers: [
+                {
+                  weeklyId: "week",
+                  fiveHourId: d.rulerFiveId ?? "five",
+                  status: "ok",
+                  confidence: "precise",
+                  slotPct: d.slotPct,
+                  slotLow: d.slotPct * 0.96,
+                  slotHigh: d.slotPct * 1.04,
+                  slot:
+                    d.openedPct === null
+                      ? null
+                      : {
+                          openedPct: d.openedPct,
+                          openedLow:
+                            d.openedLow ?? Math.max(0, d.openedPct - 0.5),
+                          openedHigh: d.openedHigh ?? d.openedPct + 0.5,
+                          basis: d.basis,
+                        },
+                },
+              ],
+            },
+          };
+          const ui = runScript(locale, now);
+          ui.send({
+            type: "poolside",
+            doc: { failed: false, accounts: [account] },
+            displayAs: mode,
+          });
+          const got = read(byClass(ui.app, "row")[1], mode === "used", lang);
+          const { cuts, line, note, ...expected } = c.expected;
+          const { cuts: gotCuts, ...rest } = got;
+          assert.deepEqual(
+            rest,
+            { ...expected, line: line?.[lang] ?? null, note: note?.[lang] ?? null },
+            `${lang} ${shape} data, ${mode} mode`,
+          );
+          if (cuts) assert.deepEqual(gotCuts, cuts, `${mode} cuts`);
+        }
   });
 }
 
+test("a used-up window reserves nothing and says so in the count tooltip", () => {
+  const ui = runScript("en-US", now);
+  const window = (id: string, seconds: number, usedPct: number) => ({
+    id,
+    durationSeconds: seconds,
+    resetsAt: iso(now + 9000000),
+    usedPct,
+  });
+  ui.send({
+    type: "poolside",
+    doc: {
+      failed: false,
+      accounts: [
+        {
+          name: "Claude",
+          status: "available",
+          canEstimate: true,
+          observedAt: iso(now),
+          windows: [window("five", 18000, 100), window("week", 604800, 45)],
+          activity: {
+            rulers: [
+              {
+                weeklyId: "week",
+                fiveHourId: "five",
+                status: "ok",
+                slotPct: 20,
+                slotLow: 19,
+                slotHigh: 21,
+                slot: null,
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  const [count] = byClass(ui.app, "row-slots");
+  assert.equal(count.textContent, "2.8/5 ×5h");
+  assert.equal(
+    (count as Node & { title?: string }).title,
+    "2.8 left after this 5h / 5 per week",
+  );
+});
+
 // Readings go through the collector, the projection and the frame script.
-for (const c of contract.server) {
+for (const c of pipeline.server) {
   test("active range pipeline: " + c.name, () => {
     const state: Store = {};
     const send = (
@@ -165,9 +227,14 @@ for (const c of contract.server) {
     assert.equal(ruler.slot?.basis ?? null, c.expect.basis);
     const ui = runScript("en-US", now);
     ui.send({ type: "poolside", doc, displayAs: "used" });
-    const got = read(byClass(ui.app, "row")[1], true);
-    assert.equal(got.consumedPp, c.expect.consumedPp);
+    const got = read(byClass(ui.app, "row")[1], true, "en");
+    // A used-up window without a measured opening states no amount.
+    const said = /([\d.]+)pp/.exec(got.line ?? "")?.[1] ?? null;
+    assert.equal(said, c.expect.consumedPp);
     if (c.expect.consumedPp !== null)
-      assert.deepEqual(got.consumed, [c.expect.openedPct, c.current[1][1]]);
+      assert.deepEqual(got.stripe, [
+        round(100 - c.current[1][1]),
+        round(c.current[1][1] - c.expect.openedPct),
+      ]);
   });
 }

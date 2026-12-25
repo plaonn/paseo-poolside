@@ -149,6 +149,7 @@ test("used mode mirrors 5h pace, weekly ruler, active slot and labels while keep
         retained: false,
         canEstimate: true,
         forecastAt: new Date(nowMs).toISOString(),
+        observedAt: new Date(nowMs).toISOString(),
         windows: [
           {
             id: "five",

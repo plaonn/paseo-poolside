@@ -210,6 +210,8 @@ export const dashboard = String.raw`<meta name="color-scheme" content="dark">
 const FIVE_HOUR_S = 18000;
 const WEEK_S = 604800;
 const MIN_CUT_PCT = 2;             // denser ruler cuts would be unreadable
+const RESET_TOLERANCE_MS = 120000; // same jitter allowance as the collector
+const READING_HALF_STEP = 0.5;     // weekly pp a reported reading may hide
 // Pools are inferred from "<pool>-5h" / "<pool>-weekly" ids (keep in sync with shared/pools.ts).
 const POOL_ID = /^([a-z0-9]{1,16})-(5h|weekly)$/;
 const POOL_PRIORITY = ["gemini", "3p"];
@@ -244,8 +246,12 @@ const T = IS_KO ? {
   elapsed: e => "5시간 중 " + e + "% 경과",
   slotPrecise: (s, lo, hi) => "5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
   slotPrelim: (s, lo, hi) => "초기 추정 · 5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
-  slotNow: (a, s, lo, hi, spent) => "이번 5시간 " + a + "%p 사용 (측정, 시작값 오차 " + lo + "–" + hi + "%p) · " +
-    (spent ? "5시간 한도 소진" : +a < +s ? "1회분 추정 " + s + "%p" : "1회분 추정 " + s + "%p 도달 또는 초과"),
+  slotNow: (a, s) => "이번 5시간 " + a + "/" + s + "%p 사용",
+  slotOver: (a, s) => "이번 5시간 주간 " + a + "%p 사용 (추정 " + s + "%p 초과)",
+  slotSpent: a => "이번 5시간 소진 · 주간 " + a + "%p 사용",
+  slotSpentUnknown: "이번 5시간 소진 · 주간 사용량 미측정",
+  slotRounding: (lo, hi) => "0%에서 측정 · 반올림 오차 " + lo + "–" + hi + "%p",
+  slotEstimateOnly: "테두리는 추정 범위이며 측정한 사용량이 아님",
   limitedDetail: (early, range) => "주간 한도로 제한" + (range ? " (실사용 " + range + ")" : "") + (early ? " · 주간 리셋 전까지" : ""),
   rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + "회",
   rowSlotsTip: (left, total, afterActive) => afterActive
@@ -298,8 +304,12 @@ const T = IS_KO ? {
   elapsed: e => e + "% of 5h elapsed",
   slotPrecise: (s, lo, hi) => "1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
   slotPrelim: (s, lo, hi) => "Preliminary · 1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
-  slotNow: (a, s, lo, hi, spent) => "This 5h: " + a + "pp used (measured, opening uncertainty " + lo + "–" + hi + "pp) · " +
-    (spent ? "5h used up" : +a < +s ? "full 5h estimate " + s + "pp" : "at or above the " + s + "pp estimate"),
+  slotNow: (a, s) => "This 5h: " + a + " of " + s + "pp used",
+  slotOver: (a, s) => "This 5h: " + a + "pp weekly used (above the " + s + "pp estimate)",
+  slotSpent: a => "This 5h is used up: " + a + "pp weekly used",
+  slotSpentUnknown: "This 5h is used up: weekly usage not measured",
+  slotRounding: (lo, hi) => "Measured from a 0% opening; rounding allows " + lo + "–" + hi + "pp",
+  slotEstimateOnly: "The outline is an estimate, not measured use",
   limitedDetail: (early, range) => "Capped by weekly quota" + (early ? " until weekly reset" : "") + (range ? " (" + range + " usable)" : ""),
   rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + " ×5h",
   rowSlotsTip: (left, total, afterActive) => afterActive
@@ -492,35 +502,32 @@ function isPreliminary(r) {
   return Boolean(r && r.confidence === "preliminary");
 }
 
-function currentSlot(a, r, weeklyUsed, nowMs) {
-  const s = r.slot;
-  if (!s || !num(s.openedPct) || !num(s.openedLow) || !num(s.openedHigh) || !num(weeklyUsed)) return null;
+// The ruler's own 5h window, only while this reading belongs to its current clock.
+function currentFive(a, r, nowMs) {
   const fives = (a.windows || []).filter(x => x && x.id === r.fiveHourId);
   if (fives.length !== 1 || fiveHourElapsed(fives[0], nowMs) == null) return null;
-  if (!(s.openedLow <= s.openedPct && s.openedPct <= s.openedHigh && s.openedPct >= 0)) return null;
-  if (s.openedPct > 100) return null;
-  const actual = weeklyUsed - s.openedPct;
-  const measured = s.basis === "measured";
-  // A measured delta may leave the historical range. An estimated opening may not.
-  if (actual < -1 || (!measured && actual > r.slotHigh + 1)) return null;
-  const tight = (s.openedHigh - s.openedLow) <= 0.5 * r.slotPct;
+  const w = fives[0];
+  const left = w.remainingPct ?? (num(w.usedPct) ? 100 - w.usedPct : null);
+  const seen = Date.parse(a.observedAt || a.successfulAt || "");
+  const start = Date.parse(w.resetsAt) - FIVE_HOUR_S * 1000;
+  if (!num(left) || !(seen >= start - RESET_TOLERANCE_MS)) return null;
+  return { window: w, left, spent: left <= 0 };
+}
+
+// Measured weekly usage of the current 5h window. Only a tight opening sampled at
+// 0% 5h use qualifies; an estimated ("derived") opening is never shown as measured.
+// The historical ratio does not cap the measured amount.
+function currentSlot(a, r, weeklyUsed, nowMs) {
+  const s = r.slot;
+  if (!s || s.basis !== "measured" || ![s.openedPct, s.openedLow, s.openedHigh, weeklyUsed].every(num)) return null;
+  const five = currentFive(a, r, nowMs);
+  if (!five) return null;
+  if (!(0 <= s.openedLow && s.openedLow <= s.openedPct && s.openedPct <= s.openedHigh && s.openedPct <= 100)) return null;
+  if (s.openedHigh - s.openedLow > 0.5 * r.slotPct) return null;   // weak opening
+  // Usage below the opening beyond rounding contradicts it.
+  if (weeklyUsed + READING_HALF_STEP < s.openedLow || weeklyUsed - s.openedPct < -1) return null;
   return { opened: s.openedPct, openedLow: s.openedLow, openedHigh: s.openedHigh,
-           basis: s.basis, actual: Math.max(0, actual), tight };
-}
-
-// Only a tight, measured opening may be drawn or described as consumption.
-// Anything else renders the same as having no opening.
-function observedSlot(a, r, weeklyUsed, nowMs) {
-  const slot = a.canEstimate && currentSlot(a, r, weeklyUsed, nowMs);
-  return slot && slot.tight && slot.basis === "measured" ? slot : null;
-}
-
-// The provider reports the current 5h allowance as used up.
-function fiveSpent(a, r, nowMs) {
-  const fives = (a.windows || []).filter(x => x && x.id === r.fiveHourId);
-  if (fives.length !== 1 || fiveHourElapsed(fives[0], nowMs) == null) return false;
-  const used = usedPercent(fives[0]);
-  return num(used) && used >= 100;
+           actual: Math.max(0, weeklyUsed - s.openedPct), spent: five.spent };
 }
 
 function fmtBound(v, prelim) {
@@ -532,12 +539,14 @@ function fmtRowSlots(a, w, rem, st, tr) {
   const r = weeklyEstimate(a, w, st);
   if (!r || !(r.slotPct > 0)) return null;
   const total = 100 / r.slotPct;
-  const slot = observedSlot(a, r, 100 - rem, st.nowMs);
-  const afterActive = Boolean(slot);
-  // A spent 5h window takes nothing more from the weekly balance.
-  const remAfter = afterActive && !fiveSpent(a, r, st.nowMs)
-    ? Math.max(0, Math.min(rem, (100 - slot.opened) - r.slotPct))
-    : rem;
+  const slot = a.canEstimate ? currentSlot(a, r, 100 - rem, st.nowMs) : null;
+  const five = a.canEstimate ? currentFive(a, r, st.nowMs) : null;
+  const spent = Boolean(five && five.spent);
+  // Reserve only the active window's unspent estimate. A used-up window has none,
+  // and usage already in the weekly balance is never subtracted again.
+  const reserved = slot && !spent ? Math.max(0, slot.opened + r.slotPct - (100 - rem)) : 0;
+  const afterActive = spent || Boolean(slot);
+  const remAfter = Math.max(0, rem - reserved);
   const left = remAfter / r.slotPct;
   const prelim = isPreliminary(r);
   const lStr = r1(left), tStr = r1(total);
@@ -602,8 +611,9 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null, usedMo
     // The weekly scale is independent of the short clock. Only a measured
     // opening moves the outline or adds a consumed portion. Positions below are
     // in used-percent coordinates and mirrored for Remaining.
-    const slot = observedSlot(a, r, used, st.nowMs);
-    const spent = slot && fiveSpent(a, r, st.nowMs);
+    const slot = a.canEstimate ? currentSlot(a, r, used, st.nowMs) : null;
+    const five = a.canEstimate ? currentFive(a, r, st.nowMs) : null;
+    const spent = Boolean(five && five.spent);
     const start = slot ? slot.opened : used;
     // A spent window ends at the balance. A running one spans the estimate, or
     // the measured use once that is larger.
@@ -612,7 +622,7 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null, usedMo
     const lo = Math.min(x(start), x(Math.min(100, end)));
     const hi = Math.max(x(start), x(Math.min(100, end)));
     // An aged reading keeps the cuts but cannot place the current window.
-    const drawSlot = a.canEstimate && start < 100 && hi - lo > 1e-6;
+    const drawSlot = a.canEstimate && (slot || !spent) && start < 100 && hi - lo > 1e-6;
     let hasRulerMarks = false;
     if (r.slotPct >= MIN_CUT_PCT) {
       // Earlier cuts count back from the opening. Later ones count on from where
@@ -729,9 +739,18 @@ function poolDetails(a, pool, st, tr) {
         }
         const lo = fmtBound(r.slotLow, prelim), hi = fmtBound(r.slotHigh, prelim);
         weekLines.push(prelim ? tr.slotPrelim(r1(r.slotPct), lo, hi) : tr.slotPrecise(r1(r.slotPct), lo, hi));
-        const slot = observedSlot(a, r, wUsed, st.nowMs);
-        if (slot) weekLines.push(tr.slotNow(r1(slot.actual), r1(r.slotPct),
-          r1(clamp(wUsed - slot.openedHigh)), r1(clamp(wUsed - slot.openedLow)), fiveSpent(a, r, st.nowMs)));
+        const slot = fresh ? currentSlot(a, r, wUsed, st.nowMs) : null;
+        const five = fresh ? currentFive(a, r, st.nowMs) : null;
+        if (slot) {
+          const used = r1(slot.actual), estimate = r1(r.slotPct);
+          weekLines.push(slot.spent ? tr.slotSpent(used)
+            : slot.actual > r.slotPct ? tr.slotOver(used, estimate) : tr.slotNow(used, estimate));
+          weekLines.push(tr.slotRounding(r1(clamp(wUsed - slot.openedHigh)), r1(clamp(wUsed - slot.openedLow))));
+        } else if (five && five.spent) {
+          weekLines.push(tr.slotSpentUnknown);
+        } else if (fresh && wUsed < 100) {
+          weekLines.push(tr.slotEstimateOnly);
+        }
       }
     } else if (!pool.week.expired) {
       const rawRuler = rulerForWeekly(a, pool.week);
