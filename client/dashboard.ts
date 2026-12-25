@@ -244,7 +244,8 @@ const T = IS_KO ? {
   elapsed: e => "5시간 중 " + e + "% 경과",
   slotPrecise: (s, lo, hi) => "5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
   slotPrelim: (s, lo, hi) => "초기 추정 · 5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
-  slotNow: (a, s) => "이번 5시간 " + a + "/" + s + "%p 사용",
+  slotNow: (a, s, lo, hi, spent) => "이번 5시간 " + a + "%p 사용 (측정, 시작값 오차 " + lo + "–" + hi + "%p) · " +
+    (spent ? "5시간 한도 소진" : +a < +s ? "1회분 추정 " + s + "%p" : "1회분 추정 " + s + "%p 도달 또는 초과"),
   limitedDetail: (early, range) => "주간 한도로 제한" + (range ? " (실사용 " + range + ")" : "") + (early ? " · 주간 리셋 전까지" : ""),
   rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + "회",
   rowSlotsTip: (left, total, afterActive) => afterActive
@@ -297,7 +298,8 @@ const T = IS_KO ? {
   elapsed: e => e + "% of 5h elapsed",
   slotPrecise: (s, lo, hi) => "1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
   slotPrelim: (s, lo, hi) => "Preliminary · 1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
-  slotNow: (a, s) => "This 5h: " + a + " of " + s + "pp used",
+  slotNow: (a, s, lo, hi, spent) => "This 5h: " + a + "pp used (measured, opening uncertainty " + lo + "–" + hi + "pp) · " +
+    (spent ? "5h used up" : +a < +s ? "full 5h estimate " + s + "pp" : "at or above the " + s + "pp estimate"),
   limitedDetail: (early, range) => "Capped by weekly quota" + (early ? " until weekly reset" : "") + (range ? " (" + range + " usable)" : ""),
   rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + " ×5h",
   rowSlotsTip: (left, total, afterActive) => afterActive
@@ -496,11 +498,29 @@ function currentSlot(a, r, weeklyUsed, nowMs) {
   const fives = (a.windows || []).filter(x => x && x.id === r.fiveHourId);
   if (fives.length !== 1 || fiveHourElapsed(fives[0], nowMs) == null) return null;
   if (!(s.openedLow <= s.openedPct && s.openedPct <= s.openedHigh && s.openedPct >= 0)) return null;
+  if (s.openedPct > 100) return null;
   const actual = weeklyUsed - s.openedPct;
-  if (actual < -1 || actual > r.slotHigh + 1) return null;   // contradicts the measured ratio
+  const measured = s.basis === "measured";
+  // A measured delta may leave the historical range. An estimated opening may not.
+  if (actual < -1 || (!measured && actual > r.slotHigh + 1)) return null;
   const tight = (s.openedHigh - s.openedLow) <= 0.5 * r.slotPct;
   return { opened: s.openedPct, openedLow: s.openedLow, openedHigh: s.openedHigh,
            basis: s.basis, actual: Math.max(0, actual), tight };
+}
+
+// Only a tight, measured opening may be drawn or described as consumption.
+// Anything else renders the same as having no opening.
+function observedSlot(a, r, weeklyUsed, nowMs) {
+  const slot = a.canEstimate && currentSlot(a, r, weeklyUsed, nowMs);
+  return slot && slot.tight && slot.basis === "measured" ? slot : null;
+}
+
+// The provider reports the current 5h allowance as used up.
+function fiveSpent(a, r, nowMs) {
+  const fives = (a.windows || []).filter(x => x && x.id === r.fiveHourId);
+  if (fives.length !== 1 || fiveHourElapsed(fives[0], nowMs) == null) return false;
+  const used = usedPercent(fives[0]);
+  return num(used) && used >= 100;
 }
 
 function fmtBound(v, prelim) {
@@ -512,9 +532,10 @@ function fmtRowSlots(a, w, rem, st, tr) {
   const r = weeklyEstimate(a, w, st);
   if (!r || !(r.slotPct > 0)) return null;
   const total = 100 / r.slotPct;
-  const slot = a.canEstimate && currentSlot(a, r, 100 - rem, st.nowMs);
-  const afterActive = Boolean(slot && slot.tight);
-  const remAfter = afterActive
+  const slot = observedSlot(a, r, 100 - rem, st.nowMs);
+  const afterActive = Boolean(slot);
+  // A spent 5h window takes nothing more from the weekly balance.
+  const remAfter = afterActive && !fiveSpent(a, r, st.nowMs)
     ? Math.max(0, Math.min(rem, (100 - slot.opened) - r.slotPct))
     : rem;
   const left = remAfter / r.slotPct;
@@ -578,76 +599,76 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null, usedMo
   }
   if (r) {
     const prelim = isPreliminary(r);
-    // The weekly scale is independent of the short clock. Only a verified
-    // opening moves the outline or adds a consumed portion.
-    const slot = a.canEstimate && currentSlot(a, r, used, st.nowMs);
-    const anchor = usedMode
-      ? (slot && slot.tight ? slot.opened : used)
-      : (slot && slot.tight ? 100 - slot.opened : remaining);
+    // The weekly scale is independent of the short clock. Only a measured
+    // opening moves the outline or adds a consumed portion. Positions below are
+    // in used-percent coordinates and mirrored for Remaining.
+    const slot = observedSlot(a, r, used, st.nowMs);
+    const spent = slot && fiveSpent(a, r, st.nowMs);
+    const start = slot ? slot.opened : used;
+    // A spent window ends at the balance. A running one spans the estimate, or
+    // the measured use once that is larger.
+    const end = !slot ? used + r.slotPct : Math.max(spent ? start : start + r.slotPct, used);
+    const x = u => usedMode ? u : 100 - u;
+    const lo = Math.min(x(start), x(Math.min(100, end)));
+    const hi = Math.max(x(start), x(Math.min(100, end)));
     // An aged reading keeps the cuts but cannot place the current window.
-    const drawSlot = a.canEstimate && (usedMode ? anchor < 100 : anchor > 0);
+    const drawSlot = a.canEstimate && start < 100 && hi - lo > 1e-6;
     let hasRulerMarks = false;
     if (r.slotPct >= MIN_CUT_PCT) {
-      const n0 = Math.ceil(-anchor / r.slotPct), n1 = Math.floor((100 - anchor) / r.slotPct);
-      for (let n = n0; n <= n1; n++) {
-        const x = anchor + n * r.slotPct;
-        if (x > 0.5 && x < 99.5 && (drawSlot || n !== 0)) {
-          bar.append(pos(el("i", prelim ? "notch prelim" : "notch"), x));
-          if (!(drawSlot && (n === 0 || n === (usedMode ? 1 : -1)))) {
-            const tick = pos(el("span", prelim ? "cut prelim" : "cut"), x);
-            tick.setAttribute("aria-hidden", "true");
-            meter.append(tick);
-            hasRulerMarks = true;
-          }
+      // Earlier cuts count back from the opening. Later ones count on from where
+      // this window ends, matching the windows left in the row label.
+      const after = slot ? end : used;
+      const marks = [];
+      const first = drawSlot ? 0 : 1;
+      for (let n = first; start - n * r.slotPct > 0; n++) marks.push(x(start - n * r.slotPct));
+      for (let n = first; after + n * r.slotPct < 100; n++) {
+        const at = x(after + n * r.slotPct);
+        if (!marks.some(m => Math.abs(m - at) < 1e-6)) marks.push(at);
+      }
+      for (const at of marks.sort((p, q) => p - q)) {
+        if (at <= 0.5 || at >= 99.5) continue;
+        if (drawSlot && at > lo + 1e-6 && at < hi - 1e-6) continue;
+        bar.append(pos(el("i", prelim ? "notch prelim" : "notch"), at));
+        if (!(drawSlot && at >= lo - 1e-6 && at <= hi + 1e-6)) {
+          const tick = pos(el("span", prelim ? "cut prelim" : "cut"), at);
+          tick.setAttribute("aria-hidden", "true");
+          meter.append(tick);
+          hasRulerMarks = true;
         }
       }
     }
     if (drawSlot) {
       const remCls = tone === "danger" || tone === "warning" ? "slot-rem " + tone : "slot-rem";
       const stripeCls = tone === "danger" || tone === "warning" ? "stripe " + tone : "stripe";
-      const fives = (a.windows || []).filter(x => x && x.id === r.fiveHourId);
+      const fives = (a.windows || []).filter(f => f && f.id === r.fiveHourId);
       const slotE = fives.length === 1 ? fiveHourElapsed(fives[0], st.nowMs) : null;
+      const span = (cls, from, to) => {
+        const width = Math.min(100, to) - from;
+        if (width > 1e-6) bar.append(pos(el("i", cls), usedMode ? from : 100 - from - width, width));
+        return width > 1e-6;
+      };
+      // The fill holds what is used in Used mode and what is left in Remaining,
+      // so consumed and headroom swap their styles between the two.
+      const consumed = () => Boolean(slot) && span(usedMode ? remCls : stripeCls, start, used);
+      const headroom = () => !spent && span(usedMode ? stripeCls : remCls, Math.max(start, used), end);
       if (usedMode) {
-        const left = anchor;
-        const slotRight = Math.min(100, left + r.slotPct);
-        const slotUsedW = slot && slot.tight ? Math.max(0, Math.min(used, slotRight) - left) : 0;
-        const slotHeadroomStart = Math.max(left, used);
-        const slotHeadroomW = Math.max(0, slotRight - slotHeadroomStart);
-        if (slotUsedW > 0) {
-          bar.className = "bar has-active-slot";
-          bar.append(pos(el("i", remCls), left, slotUsedW));
-        }
-        if (slotHeadroomW > 0) bar.append(pos(el("i", stripeCls), slotHeadroomStart, slotHeadroomW));
-        const rail = pos(el("span", prelim ? "slot prelim" : "slot"), left, r.slotPct);
-        rail.setAttribute("aria-hidden", "true");
-        meter.append(rail);
-        hasRulerMarks = true;
-        if (slotE != null) {
-          const paceX = left + slotE * r.slotPct;
-          if (paceX >= 0 && paceX <= 100) {
-            const sp = pos(el("span", "slot-pace"), paceX);
-            sp.setAttribute("aria-hidden", "true");
-            meter.append(sp);
-          }
-        }
+        if (consumed()) bar.className = "bar has-active-slot";
+        headroom();
       } else {
-        const right = anchor;
-        const slotLeft = Math.max(0, right - r.slotPct);
-        const slotRemW = Math.max(0, Math.min(remaining, right) - slotLeft);
         bar.className = "bar has-active-slot";
-        if (slotRemW > 0) bar.append(pos(el("i", remCls), slotLeft, slotRemW));
-        if (slot && slot.tight && slot.actual > 0) bar.append(pos(el("i", stripeCls), right - slot.actual, slot.actual));
-        const rail = pos(el("span", prelim ? "slot prelim" : "slot"), right - r.slotPct, r.slotPct);
-        rail.setAttribute("aria-hidden", "true");
-        meter.append(rail);
-        hasRulerMarks = true;
-        if (slotE != null) {
-          const paceX = right - slotE * r.slotPct;
-          if (paceX >= 0 && paceX <= 100) {
-            const sp = pos(el("span", "slot-pace"), paceX);
-            sp.setAttribute("aria-hidden", "true");
-            meter.append(sp);
-          }
+        headroom();
+        consumed();
+      }
+      const rail = pos(el("span", prelim ? "slot prelim" : "slot"), lo, hi - lo);
+      rail.setAttribute("aria-hidden", "true");
+      meter.append(rail);
+      hasRulerMarks = true;
+      if (slotE != null && !spent) {
+        const paceX = x(start + slotE * r.slotPct);
+        if (paceX >= 0 && paceX <= 100) {
+          const sp = pos(el("span", "slot-pace"), paceX);
+          sp.setAttribute("aria-hidden", "true");
+          meter.append(sp);
         }
       }
     }
@@ -708,8 +729,9 @@ function poolDetails(a, pool, st, tr) {
         }
         const lo = fmtBound(r.slotLow, prelim), hi = fmtBound(r.slotHigh, prelim);
         weekLines.push(prelim ? tr.slotPrelim(r1(r.slotPct), lo, hi) : tr.slotPrecise(r1(r.slotPct), lo, hi));
-        const slot = !fresh ? null : currentSlot(a, r, wUsed, st.nowMs);
-        if (slot && slot.tight) weekLines.push(tr.slotNow(r1(slot.actual), r1(r.slotPct)));
+        const slot = observedSlot(a, r, wUsed, st.nowMs);
+        if (slot) weekLines.push(tr.slotNow(r1(slot.actual), r1(r.slotPct),
+          r1(clamp(wUsed - slot.openedHigh)), r1(clamp(wUsed - slot.openedLow)), fiveSpent(a, r, st.nowMs)));
       }
     } else if (!pool.week.expired) {
       const rawRuler = rulerForWeekly(a, pool.week);

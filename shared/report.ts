@@ -8,6 +8,8 @@ export const scale = z.object({
   quality: z.enum(["weak", "preliminary", "precise"]),
   openLow: z.number().optional(),
   openHigh: z.number().optional(),
+  // "measured": the opening segment began at 0% 5h usage. Otherwise back-derived.
+  basis: z.enum(["measured", "derived"]).optional(),
   anchor: z.number().nullable(),
   shortReset: z.number().nullable(),
 });

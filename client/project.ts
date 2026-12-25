@@ -77,6 +77,7 @@ export function project(
                   openedPct: round(100 - s.anchor),
                   openedLow: round(s.openLow!),
                   openedHigh: round(s.openHigh!),
+                  ...(s.basis && { basis: s.basis }),
                 },
         };
       });

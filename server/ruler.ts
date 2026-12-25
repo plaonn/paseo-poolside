@@ -175,8 +175,11 @@ export function estimate(h: History, p: Point): Scale | null {
     opening <= upper &&
     upper - lower <= 50 * k &&
     p.w - opening >= -1 &&
-    p.w - opening <= 100 * hi + 1
+    // A measured opening stands on its own. Only an estimated one must also
+    // agree with the historical ratio.
+    (a.f === 0 || p.w - opening <= 100 * hi + 1)
   ) {
+    result.basis = a.f === 0 ? "measured" : "derived";
     result.anchor = 100 - opening;
     result.openLow = lower;
     result.openHigh = upper;
