@@ -38,9 +38,10 @@ jobs:
       commit_sha: ${{ steps.prepare.outputs.commit_sha }}
       version: ${{ steps.prepare.outputs.version }}
     steps:
-      - name: Checkout trusted workflow repository
+      - name: Checkout immutable trusted workflow code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
 
       - name: Setup Node.js 24
@@ -103,13 +104,16 @@ jobs:
       needs.prepare-submission-draft.outputs.status == 'ready'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: paseo-registry-registration-write
+      cancel-in-progress: false
     permissions:
       contents: read
     steps:
-      - name: Checkout trusted main workflow code
+      - name: Checkout immutable trusted workflow code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
 
       - name: Setup Node.js 24

@@ -19,10 +19,10 @@ Poolside remains a GitHub-source Paseo plugin (`package.json` keeps `"private": 
   - Runs on `release` (`types: [published]`, non-draft, non-prerelease) and manual `workflow_dispatch` (**strictly nonwriting dry-run**).
   - `permissions: { contents: read }` only; **zero** custom secrets or PATs.
   - Runs `scripts/paseo-submission.ts resolve`, checks out the exact 40-char commit into isolated `release-checkout` (`persist-credentials: false`), runs `npm ci`, `npm run typecheck`, `npm test` without `GITHUB_TOKEN`, then runs `scripts/paseo-submission.ts prepare`.
-  - Emits the verified one-click prefilled manual submission link in the Job Summary as an always-available fallback.
+  - Only the nonwriting dry-run emits the prefilled manual submission link, and only after confirming there is no open or closed submission and no deterministic fork branch. Release and recovery runs withhold it because the write job is still pending.
 - **Job 2 (`open-upstream-update-pr`):**
   - Runs **only** on `github.event_name == 'release'` (`published`, non-draft, non-prerelease) when Job 1 finishes with `status == 'ready'`. Never runs on `workflow_dispatch`, `pull_request`, `pull_request_target`, `push`, or forks.
-  - Checks out trusted `main` (`persist-credentials: false`), sets up Node.js 24, and executes **only** `node scripts/paseo-submission.ts open-pr` (no `npm install`, no `release-checkout`, no user/plugin code execution).
+  - Checks out `${{ github.workflow_sha }}` (`persist-credentials: false`), sets up Node.js 24, and executes **only** `node scripts/paseo-submission.ts open-pr` (no `npm install`, no `release-checkout`, no plugin code). For a `release` event that SHA is the tagged commit, which Job 1 has already required to be reachable from the default branch.
   - Injects `PASEO_PLUGINS_PR_TOKEN` solely into that single step's `env:`.
 
 ### 2. Separate version-bound manual recovery (`.github/workflows/paseo-release-pr-recovery.yml`)
@@ -33,16 +33,25 @@ For an already-published stable release that predates automated PR creation (suc
   - `release_tag` (e.g. `v1.0.3`)
   - `expected_commit_sha` (exact 40-char SHA)
   - `confirm_open_pr` (`open-pr:<release_tag>`, e.g. `open-pr:v1.0.3`)
-- Uses the same two-job secret/test isolation: Job 1 verifies the exact release, tests, and upstream state without any PAT; Job 2 checks out `main` without `npm ci` and opens the single-file update PR.
+- Must be dispatched from `main`: both jobs require `github.ref == 'refs/heads/main'` and the script refuses any other ref before making a network call.
+- Uses the same two-job secret/test isolation: Job 1 verifies the exact release, tests, and upstream state without any PAT; Job 2 checks out the dispatch's immutable `workflow_sha` without `npm ci` and opens the single-file update PR.
+
+### 3. One registration write at a time
+
+The write jobs in both workflows share the job-level concurrency group `paseo-registry-registration-write` (`cancel-in-progress: false`), across all tags and recovery. All duplicate checks run inside that job. GitHub keeps at most one pending run per group and may cancel an older pending one; a cancelled job writes nothing, so re-run it through dry-run or recovery.
 
 ## Safety & fail-closed guarantees (`scripts/paseo-submission.ts open-pr`)
 
 - **Fixed destination/path & API allowlist:** Hardcoded to source `plaonn/paseo-poolside`, fork `plaonn/plugins`, upstream `getpaseo/plugins:main`, and path `plugins/plaonn/poolside.json`. `GitHubPrWriteClient` enforces `https://api.github.com` same-origin and rejects any HTTP method other than `GET`/`POST`/`PUT` or any write path outside `merge-upstream`, `git/refs`, `contents/plugins/plaonn/poolside.json`, and `pulls`.
 - **Deterministic branch (no force-push):** `poolside/update-<tag>-<40-char-sha>`. If the remote branch already exists, fails closed (`blocked_branch_exists`) without force-pushing or deleting it.
 - **Exact base & record validation:** Pins `plugins/plaonn/poolside.json` to the exact `getpaseo/plugins:main` commit SHA, verifies same-origin `artifact.remote`/`repository.url`, rejects stale/older tags or already-approved commits, and verifies the JSON diff modifies only `artifact.commit`, `artifact.tag`, and `repository.commit`.
-- **Collision guards:** Blocks on open submission issues, open Poolside PRs, open/closed/merged/reopened PRs matching the deterministic head branch, and open/closed/merged upstream PRs referencing the exact commit SHA.
-- **Ambiguity & no blind retries:** Never retries failed or timed-out write calls. On an ambiguous timeout/5xx during `POST /pulls`, performs one read-only readback for the exact deterministic branch and head commit SHA; if identity is not uniquely confirmed, fails closed (`ambiguous_pr_state`) without opening a second PR.
-- **Secret hygiene:** Missing `PASEO_PLUGINS_PR_TOKEN` fails closed (`blocked_missing_token`) with zero network calls and prints the verified manual submission link fallback plus setup steps. Active tokens are checked via `GET /user` for exact `plaonn` identity and strict `X-OAuth-Scopes: public_repo` only (rejects `repo`, `workflow`, `delete_repo`, or other scopes) and are redacted from all outputs and summaries.
+- **Collision guards (before the PAT is used):** Blocks on open submission issues, open Poolside PRs, open/closed/merged/reopened PRs matching the deterministic head branch, upstream PRs referencing the exact commit SHA, and an existing deterministic fork branch.
+- **Fork sync:** `merge-upstream` runs only after the compare API proves fork `main` is purely behind the verified base (`status: behind`, `ahead_by: 0`, merge base equal to the fork head). Diverged, ahead, or unprovable states stop with no write.
+- **Commit proof before the PR:** branch head, single parent equal to the verified base, exactly one `modified` file with the expected blob SHA, byte-identical content, unchanged upstream record, and unmoved source tag. Otherwise `blocked_commit_unverified` and no PR.
+- **PR proof:** success requires the response and a read-only readback to agree on number, URL, `open` status, actor, head ref/SHA/fork, base ref/repository, one commit, and one file with the expected blob. Anything else is `ambiguous_pr_state`.
+- **Ambiguity & no blind retries:** Never retries failed or timed-out write calls. On an ambiguous timeout/5xx during `POST /pulls`, lists the exact head once and applies the same PR proof; if that does not identify exactly one matching PR, it fails closed without opening a second one.
+- **Manual fallback:** the write job shows the link only when every duplicate check completed cleanly and no write was attempted. After any `POST`/`PUT`, or when a lookup failed, it is withheld; inspect the fork branch and upstream issues/PRs first.
+- **Secret hygiene:** Missing `PASEO_PLUGINS_PR_TOKEN` fails closed (`blocked_missing_token`) after read-only checks only, and prints setup steps plus the manual fallback if those checks were clean. Active tokens are checked via `GET /user` for exact `plaonn` identity and strict `X-OAuth-Scopes: public_repo` only (rejects `repo`, `workflow`, `delete_repo`, or other scopes) and are redacted from all outputs and summaries.
 
 ## Initial operator setup (required before live PR automation)
 
@@ -54,7 +63,7 @@ For an already-published stable release that predates automated PR creation (suc
 
 ## Direct submission link fallback
 
-Until `plaonn/plugins` and `PASEO_PLUGINS_PR_TOKEN` are set up (or whenever automated PR creation fails closed), Job 1's Job Summary (and Job 2's fail-closed summary) still emits the prefilled `https://github.com/getpaseo/plugins/issues/new` link with `template=submit-plugin.yml`, `labels=submission`, `title=Poolside`, and `source=https://github.com/plaonn/paseo-poolside/tree/<exact-40-char-commit>`. Manually tick **Sidebar** and **Utils** under **Categories** before clicking **Create**.
+Until `plaonn/plugins` and `PASEO_PLUGINS_PR_TOKEN` are set up, or after an automated run stopped before writing, use the link from the write job's summary. If no link is shown there, run the `workflow_dispatch` dry-run: it emits the prefilled `https://github.com/getpaseo/plugins/issues/new` link (`template=submit-plugin.yml`, `labels=submission`, `title=Poolside`, `source=https://github.com/plaonn/paseo-poolside/tree/<exact-40-char-commit>`) only when it finds no earlier submission trace. Do not submit while a release or recovery run is queued or running. Manually tick **Sidebar** and **Utils** under **Categories** before clicking **Create**.
 
 ## Local testing (no network or external writes)
 
@@ -63,11 +72,16 @@ npm run typecheck
 npm test
 ```
 
+## Limits of the in-repository guards
+
+A repository secret is readable by any workflow file that someone with write access dispatches from their own ref, or tags and releases. The `main` and reachability guards prevent accidents, not that actor. Restricting the secret to an Actions environment with a deployment branch/tag rule would be a GitHub-side setting and is not configured by this repository.
+
 ## Remaining unverified live behavior
 
 The following require live GitHub setup and execution and are intentionally **not** run during isolated implementation:
 
 1. Creating the `plaonn/plugins` fork and `PASEO_PLUGINS_PR_TOKEN` Actions secret on GitHub.
 2. Live GitHub API `merge-upstream`, branch creation, single-file `PUT /contents`, and cross-fork `POST /repos/getpaseo/plugins/pulls` behavior with a real `public_repo` classic PAT.
-3. Live `getpaseo/plugins` `validate.yml` (`node scripts/validate.ts --online --changed`) and `paseo-plugin-review` bot execution against a real PR opened by this workflow.
-4. Operator dispatch of `paseo-release-pr-recovery.yml` for `v1.0.3` (or the next live `release` event).
+3. The fork compare with an upstream base SHA, the commit/PR readback fields, and GitHub's concurrency scheduling; all are covered only by synthetic mocks.
+4. Live `getpaseo/plugins` `validate.yml` (`node scripts/validate.ts --online --changed`) and `paseo-plugin-review` bot execution against a real PR opened by this workflow.
+5. Operator dispatch of `paseo-release-pr-recovery.yml` for `v1.0.3` (or the next live `release` event).

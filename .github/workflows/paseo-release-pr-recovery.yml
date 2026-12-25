@@ -27,7 +27,8 @@ jobs:
     name: Verify exact published release before manual PR recovery
     if: >-
       github.repository == 'plaonn/paseo-poolside' &&
-      github.event_name == 'workflow_dispatch'
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -38,10 +39,10 @@ jobs:
       commit_sha: ${{ steps.prepare.outputs.commit_sha }}
       version: ${{ steps.prepare.outputs.version }}
     steps:
-      - name: Checkout trusted main workflow code
+      - name: Checkout immutable trusted workflow code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
 
       - name: Setup Node.js 24
@@ -101,16 +102,20 @@ jobs:
     if: >-
       github.repository == 'plaonn/paseo-poolside' &&
       github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
       needs.verify-published-release.outputs.status == 'ready'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: paseo-registry-registration-write
+      cancel-in-progress: false
     permissions:
       contents: read
     steps:
-      - name: Checkout trusted main workflow code
+      - name: Checkout immutable trusted workflow code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
 
       - name: Setup Node.js 24

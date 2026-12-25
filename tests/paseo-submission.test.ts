@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import {
   buildUpdatedRegistryRecord,
   buildUpdatePullRequestBody,
   compareStableVersions,
+  gitBlobSha1,
   GitHubPrWriteClient,
   GitHubReadOnlyClient,
   openUpstreamUpdatePr,
@@ -244,6 +246,8 @@ function baseStableReleaseRoutes(overrides?: {
           body: "Closes #7282. Submitted by @x6ncraft.\n\nSubmission: `submissions/7282.json`.",
         },
       ]),
+    "/repos/getpaseo/plugins/pulls": jsonResponse([]),
+    "/search/issues": jsonResponse({ total_count: 0, incomplete_results: false, items: [] }),
     ...(overrides?.extraRoutes ?? {}),
   };
 
@@ -366,12 +370,10 @@ test("ready stable release with annotated tag produces exact commit prefill and 
 
   const result = await preparePaseoSubmission({
     client,
-    mode: "release",
+    mode: "workflow_dispatch_dry_run",
     sourceRepo: "plaonn/paseo-poolside",
     tag: "v1.0.3",
-    eventName: "release",
-    eventRef: "refs/tags/v1.0.3",
-    eventSha: COMMIT_V103,
+    eventName: "workflow_dispatch",
     expectedCommit: COMMIT_V103,
     checkoutDir,
     checkoutHeadSha: COMMIT_V103,
@@ -1040,7 +1042,7 @@ test("workflow YAML enforces strict trigger, fork, permission, secret-scope, pin
 
   // 4. Secret isolation: Job 1 has ZERO secrets.*; Job 2 checks out ref: main, runs NO npm/plugin code, and scopes PASEO_PLUGINS_PR_TOKEN only to open-pr step
   assert.doesNotMatch(job1Yaml, /\$\{\{\s*secrets\./);
-  assert.match(job2Yaml, /ref:\s*main/);
+  assert.match(job2Yaml, /ref:\s*\$\{\{ github\.workflow_sha \}\}/);
   assert.doesNotMatch(job2Yaml, /release-checkout/);
   assert.doesNotMatch(job2Yaml, /\bnpm\s+(ci|install|run|test)\b/);
   const job2SecretMatches = [...job2Yaml.matchAll(/\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}/g)];
@@ -1071,7 +1073,7 @@ test("workflow YAML enforces strict trigger, fork, permission, secret-scope, pin
   const recJob1 = recoveryYaml.slice(0, recSplitIdx);
   const recJob2 = recoveryYaml.slice(recSplitIdx);
   assert.doesNotMatch(recJob1, /\$\{\{\s*secrets\./);
-  assert.match(recJob2, /ref:\s*main/);
+  assert.match(recJob2, /ref:\s*\$\{\{ github\.workflow_sha \}\}/);
   assert.doesNotMatch(recJob2, /\bnpm\s+(ci|install|run|test)\b/);
   assert.doesNotMatch(recJob2, /release-checkout/);
 
@@ -1113,10 +1115,31 @@ test("CLI resolve and prepare write GITHUB_OUTPUT and GITHUB_STEP_SUMMARY cleanl
   assert.match(outputs, new RegExp(`commit_sha=${COMMIT_V103}`));
   assert.match(outputs, /version=1\.0\.3/);
 
+  const releaseSummaryPath = join(workDir, "release_prepare_summary.md");
+  assert.equal(
+    await runCli(["prepare"], {
+      fetchImpl,
+      env: {
+        GITHUB_EVENT_NAME: "release",
+        GITHUB_REPOSITORY: "plaonn/paseo-poolside",
+        GITHUB_REF: "refs/tags/v1.0.3",
+        GITHUB_SHA: COMMIT_V103,
+        RELEASE_TAG: "v1.0.3",
+        EXPECTED_COMMIT_SHA: COMMIT_V103,
+        GITHUB_STEP_SUMMARY: releaseSummaryPath,
+      },
+      stdout: (line) => stdoutLines.push(line),
+      stderr: (line) => stderrLines.push(line),
+    }),
+    0,
+  );
+  assert.doesNotMatch(readFileSync(releaseSummaryPath, "utf8"), /issues\/new/);
+  assert.doesNotMatch(stdoutLines.join("\n"), /issues\/new/);
+
   const prepareCode = await runCli(["prepare"], {
     fetchImpl,
     env: {
-      GITHUB_EVENT_NAME: "release",
+      GITHUB_EVENT_NAME: "workflow_dispatch",
       GITHUB_REPOSITORY: "plaonn/paseo-poolside",
       GITHUB_REF: "refs/tags/v1.0.3",
       GITHUB_SHA: COMMIT_V103,
@@ -1282,6 +1305,32 @@ function createRecordedWriteFetch(
   return { fetchImpl, calls };
 }
 
+const RECORD_PATH = "plugins/plaonn/poolside.json";
+
+function blobSha(content: string): string {
+  const bytes = Buffer.from(content, "utf8");
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+function pullPayload(
+  branchName: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const number = typeof overrides.number === "number" ? overrides.number : 7450;
+  return {
+    number,
+    title: "Update plaonn/poolside to v1.0.3",
+    state: "open",
+    html_url: `https://github.com/getpaseo/plugins/pull/${number}`,
+    head: { ref: branchName, sha: UPDATED_COMMIT_SHA, repo: { full_name: "plaonn/plugins" } },
+    base: { ref: "main", repo: { full_name: "getpaseo/plugins" } },
+    user: { login: "plaonn" },
+    changed_files: 1,
+    commits: 1,
+    ...overrides,
+  };
+}
+
 function baseUpdatePrRoutes(overrides?: {
   tag?: string;
   commit?: string;
@@ -1325,6 +1374,24 @@ function baseUpdatePrRoutes(overrides?: {
           path: "plugins/plaonn/poolside.json",
           ...encodeContentsJson(overrides?.upstreamRecord ?? REALISTIC_APPROVED_V102_RECORD),
         });
+
+  let committed: string | null = null;
+  const branchRef = () =>
+    jsonResponse({
+      ref: `refs/heads/${branchName}`,
+      object: { type: "commit", sha: UPDATED_COMMIT_SHA },
+    });
+  const recordBody = () => ({
+    sha: blobSha(committed ?? ""),
+    path: RECORD_PATH,
+    encoding: "base64",
+    content: Buffer.from(committed ?? "", "utf8").toString("base64"),
+  });
+  const changedFile = () => ({
+    filename: RECORD_PATH,
+    status: "modified",
+    sha: blobSha(committed ?? ""),
+  });
 
   const routes: Record<string, WriteMockRoute | FetchResponseLike> = {};
   for (const [k, v] of Object.entries(readBase)) {
@@ -1370,7 +1437,35 @@ function baseUpdatePrRoutes(overrides?: {
       jsonResponse({ total_count: 0, incomplete_results: false, items: [] }),
     [`GET /repos/plaonn/plugins/git/ref/heads/${branchName}`]:
       overrides?.existingForkBranch ??
-      jsonResponse({ message: "Not Found" }, { status: 404 }),
+      (() =>
+        committed === null ? jsonResponse({ message: "Not Found" }, { status: 404 }) : branchRef()),
+    [`GET /repos/plaonn/plugins/compare/${upstreamMainSha}...${forkMainSha}`]: jsonResponse({
+      status: "behind",
+      ahead_by: 0,
+      behind_by: 3,
+      merge_base_commit: { sha: forkMainSha },
+    }),
+    [`GET /repos/plaonn/plugins/commits/${UPDATED_COMMIT_SHA}`]: () =>
+      jsonResponse({
+        sha: UPDATED_COMMIT_SHA,
+        parents: [{ sha: upstreamMainSha }],
+        files: [changedFile()],
+      }),
+    [`GET /repos/plaonn/plugins/contents/${RECORD_PATH}?ref=${UPDATED_COMMIT_SHA}`]: () =>
+      jsonResponse(recordBody()),
+    [`GET /repos/getpaseo/plugins/contents/${RECORD_PATH}?ref=main`]: jsonResponse({
+      sha: RECORD_BLOB_SHA,
+      path: RECORD_PATH,
+    }),
+    ...Object.fromEntries(
+      [7450, 7451, 7452].flatMap((number) => [
+        [
+          `GET /repos/getpaseo/plugins/pulls/${number}`,
+          () => jsonResponse(pullPayload(branchName, { number })),
+        ],
+        [`GET /repos/getpaseo/plugins/pulls/${number}/files`, () => jsonResponse([changedFile()])],
+      ]),
+    ),
     "GET /repos/plaonn/plugins/git/ref/heads/main": jsonResponse({
       ref: "refs/heads/main",
       object: { type: "commit", sha: forkMainSha },
@@ -1389,24 +1484,16 @@ function baseUpdatePrRoutes(overrides?: {
       ),
     "PUT /repos/plaonn/plugins/contents/plugins/plaonn/poolside.json":
       overrides?.putContents ??
-      jsonResponse({
-        content: { path: "plugins/plaonn/poolside.json", sha: "b".repeat(40) },
-        commit: { sha: UPDATED_COMMIT_SHA },
+      ((req) => {
+        committed = Buffer.from(String(req.body?.content), "base64").toString("utf8");
+        return jsonResponse({
+          content: { path: RECORD_PATH, sha: blobSha(committed) },
+          commit: { sha: UPDATED_COMMIT_SHA },
+        });
       }),
     "POST /repos/getpaseo/plugins/pulls":
       overrides?.createPull ??
-      jsonResponse(
-        {
-          number: 7450,
-          title: `Update plaonn/poolside to ${tag}`,
-          state: "open",
-          html_url: "https://github.com/getpaseo/plugins/pull/7450",
-          head: { ref: branchName, sha: UPDATED_COMMIT_SHA },
-          base: { ref: "main" },
-          user: { login: "plaonn" },
-        },
-        { status: 201 },
-      ),
+      jsonResponse(pullPayload(branchName), { status: 201 }),
     ...(overrides?.extraRoutes ?? {}),
   });
 
@@ -1850,7 +1937,7 @@ test("duplicate remote branch, open/closed/reopened PRs, and already-approved co
 });
 
 test("old/changed upstream record, stale/moved tag, missing fork, fork conflict, and token/scope problems fail closed with zero writes", async () => {
-  // 1. Missing token -> ZERO network calls at all + fallback submission link + setup instructions
+  // 1. Missing token -> read-only preflight only, then fallback submission link + setup instructions
   {
     const { fetchImpl, calls } = createRecordedWriteFetch(baseUpdatePrRoutes());
     const result = await openUpstreamUpdatePr({
@@ -1863,7 +1950,10 @@ test("old/changed upstream record, stale/moved tag, missing fork, fork conflict,
     });
     assert.equal(result.status, "blocked_missing_token");
     assert.equal(result.exitCode, 1);
-    assert.equal(calls.length, 0, "Missing token must fail closed with zero network calls");
+    assert.ok(
+      calls.every((c) => c.method === "GET" && c.authHeader === undefined && c.pathname !== "/user"),
+      "Missing token must issue only anonymous/read-token GETs",
+    );
     assert.ok(result.fallbackSubmissionUrl?.includes(COMMIT_V103));
     assert.ok((result.setupInstructions?.length ?? 0) >= 3);
     const summary = renderUpdatePrStepSummary(result);
@@ -2138,6 +2228,14 @@ test("HTTP timeout and 5xx ambiguity never retry writes and perform exact readba
           ]);
         },
         createPull: jsonResponse({ message: "Bad Gateway" }, { status: 502 }),
+        extraRoutes: {
+          "GET /repos/getpaseo/plugins/pulls/7452": jsonResponse(
+            pullPayload(branchName, {
+              number: 7452,
+              head: { ref: branchName, sha: "0".repeat(40), repo: { full_name: "plaonn/plugins" } },
+            }),
+          ),
+        },
       }),
     );
     const result = await openUpstreamUpdatePr({
@@ -2249,6 +2347,7 @@ test("CLI open-pr supports release and version-bound manual recovery, blocks dry
       env: {
         GITHUB_EVENT_NAME: "workflow_dispatch",
         RECOVERY_MODE: "true",
+        GITHUB_REF: "refs/heads/main",
         GITHUB_REPOSITORY: "plaonn/paseo-poolside",
         RELEASE_TAG: "v1.0.3",
         EXPECTED_COMMIT_SHA: COMMIT_V103,
@@ -2286,4 +2385,437 @@ test("CLI open-pr supports release and version-bound manual recovery, blocks dry
     assert.equal(code, 1);
     assert.equal(calls.length, 0, `Event "${eventName}" must make zero network calls`);
   }
+});
+
+// ============================================================================
+// Safety counterexamples: identity, one-file proof, ancestry, fallback, mutex
+// ============================================================================
+
+const BRANCH_V103 = buildUpdateBranchName("v1.0.3", COMMIT_V103);
+
+async function runUpdate(routes: Record<string, WriteMockRoute | FetchResponseLike>) {
+  const { fetchImpl, calls } = createRecordedWriteFetch(routes);
+  const result = await openUpstreamUpdatePr({
+    mode: "release",
+    sourceRepo: "plaonn/paseo-poolside",
+    tag: "v1.0.3",
+    expectedCommit: COMMIT_V103,
+    prToken: SYNTHETIC_PR_TOKEN,
+    fetchImpl,
+  });
+  const writes = calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.pathname}`);
+  const prPosts = writes.filter((w) => w === "POST /repos/getpaseo/plugins/pulls").length;
+  return { result, calls, writes, prPosts };
+}
+
+const head = (patch: Record<string, unknown>) => ({
+  head: {
+    ref: BRANCH_V103,
+    sha: UPDATED_COMMIT_SHA,
+    repo: { full_name: "plaonn/plugins" },
+    ...patch,
+  },
+});
+
+const WRONG_IDENTITIES: Array<[string, Record<string, unknown>]> = [
+  ["wrong actor", { user: { login: "mallory" } }],
+  ["missing actor", { user: null }],
+  ["wrong head SHA", head({ sha: "0".repeat(40) })],
+  ["wrong head ref", head({ ref: "other-branch" })],
+  ["wrong head fork", head({ repo: { full_name: "mallory/plugins" } })],
+  ["missing head fork", head({ repo: null })],
+  ["wrong base ref", { base: { ref: "dev", repo: { full_name: "getpaseo/plugins" } } }],
+  ["wrong base repository", { base: { ref: "main", repo: { full_name: "mallory/plugins" } } }],
+  ["closed status", { state: "closed" }],
+  ["foreign URL", { html_url: "https://github.com/mallory/plugins/pull/7450" }],
+  ["URL for another number", { html_url: "https://github.com/getpaseo/plugins/pull/1" }],
+  ["invalid number", { number: 0 }],
+];
+
+function assertAmbiguousPr(label: string, run: Awaited<ReturnType<typeof runUpdate>>) {
+  assert.equal(run.result.status, "ambiguous_pr_state", label);
+  assert.equal(run.result.exitCode, 1, label);
+  assert.equal(run.result.pullRequest, undefined, label);
+  assert.equal(run.result.fallbackSubmissionUrl, undefined, label);
+  assert.equal(run.prPosts, 1, `${label}: POST /pulls must never be retried`);
+  assert.doesNotMatch(renderUpdatePrStepSummary(run.result), /issues\/new/, label);
+}
+
+test("a 201 PR response with wrong actor, head, base, fork, status or URL is never success", async () => {
+  for (const [label, patch] of WRONG_IDENTITIES) {
+    const run = await runUpdate(
+      baseUpdatePrRoutes({
+        createPull: jsonResponse(pullPayload(BRANCH_V103, patch), { status: 201 }),
+      }),
+    );
+    assertAmbiguousPr(label, run);
+  }
+});
+
+test("normal and ambiguous PR creation both require an exact identity, count and file readback", async () => {
+  const otherFile = { filename: "plugins/other/x.json", status: "modified", sha: "c".repeat(40) };
+  const committedFile = (routes: ReturnType<typeof baseUpdatePrRoutes>) =>
+    routes["GET /repos/getpaseo/plugins/pulls/7450/files"] as WriteMockRoute;
+  const fileCases: Array<[string, (files: Array<Record<string, unknown>>) => unknown[]]> = [
+    ["extra file", (files) => [...files, otherFile]],
+    ["no files", () => []],
+    ["other path", () => [otherFile]],
+    ["renamed status", ([file]) => [{ ...file, status: "renamed" }]],
+    ["different content blob", ([file]) => [{ ...file, sha: "c".repeat(40) }]],
+  ];
+
+  for (const ambiguous of [false, true]) {
+    let listCount = 0;
+    const createRoutes = () => {
+      listCount = 0;
+      return baseUpdatePrRoutes(
+        ambiguous
+          ? {
+              createPull: jsonResponse({ message: "Bad Gateway" }, { status: 502 }),
+              exactHeadPulls: () => {
+                listCount += 1;
+                return jsonResponse(listCount === 1 ? [] : [pullPayload(BRANCH_V103)]);
+              },
+            }
+          : {},
+      );
+    };
+    const label = (name: string) => `${ambiguous ? "ambiguous" : "normal"}: ${name}`;
+
+    const good = await runUpdate(createRoutes());
+    assert.equal(good.result.status, "pr_created", label("control"));
+    assert.ok(good.calls.some((c) => c.pathname === "/repos/getpaseo/plugins/pulls/7450"));
+    assert.ok(good.calls.some((c) => c.pathname === "/repos/getpaseo/plugins/pulls/7450/files"));
+
+    const detailCases: Array<[string, Record<string, unknown>]> = [
+      ...WRONG_IDENTITIES,
+      ["another number", { number: 7451 }],
+      ["two changed files", { changed_files: 2 }],
+      ["two commits", { commits: 2 }],
+    ];
+    for (const [name, patch] of detailCases) {
+      const routes = createRoutes();
+      routes["GET /repos/getpaseo/plugins/pulls/7450"] = jsonResponse(
+        pullPayload(BRANCH_V103, patch),
+      );
+      assertAmbiguousPr(label(name), await runUpdate(routes));
+    }
+
+    for (const [name, mutate] of fileCases) {
+      const routes = createRoutes();
+      const original = committedFile(routes);
+      routes["GET /repos/getpaseo/plugins/pulls/7450/files"] = async (req, idx, init) => {
+        const files = JSON.parse(await (await original(req, idx, init)).text()) as Array<
+          Record<string, unknown>
+        >;
+        return jsonResponse(mutate(files));
+      };
+      assertAmbiguousPr(label(name), await runUpdate(routes));
+    }
+
+    for (const path of ["pulls/7450", "pulls/7450/files"]) {
+      const routes = createRoutes();
+      routes[`GET /repos/getpaseo/plugins/${path}`] = jsonResponse({}, { status: 500 });
+      assertAmbiguousPr(label(`${path} unreadable`), await runUpdate(routes));
+    }
+  }
+});
+
+test("the commit must be proven as one exact file on the verified base before any PR", async () => {
+  assert.equal(gitBlobSha1("hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
+
+  const commitPath = `GET /repos/plaonn/plugins/commits/${UPDATED_COMMIT_SHA}`;
+  const contentPath = `GET /repos/plaonn/plugins/contents/${RECORD_PATH}?ref=${UPDATED_COMMIT_SHA}`;
+  const patchJson =
+    (path: string, mutate: (body: Record<string, any>) => unknown) =>
+    (routes: ReturnType<typeof baseUpdatePrRoutes>) => {
+      const original = routes[path] as WriteMockRoute;
+      routes[path] = async (req, idx, init) =>
+        jsonResponse(mutate(JSON.parse(await (await original(req, idx, init)).text())));
+    };
+  const cases: Array<[string, (routes: ReturnType<typeof baseUpdatePrRoutes>) => void]> = [
+    ["wrong parent", patchJson(commitPath, (b) => ({ ...b, parents: [{ sha: FORK_BEHIND_SHA }] }))],
+    ["merge commit", patchJson(commitPath, (b) => ({ ...b, parents: [...b.parents, ...b.parents] }))],
+    ["wrong commit", patchJson(commitPath, (b) => ({ ...b, sha: FORK_BEHIND_SHA }))],
+    ["extra file", patchJson(commitPath, (b) => ({ ...b, files: [...b.files, b.files[0]] }))],
+    ["added file", patchJson(commitPath, (b) => ({ ...b, files: [{ ...b.files[0], status: "added" }] }))],
+    ["wrong blob", patchJson(commitPath, (b) => ({ ...b, files: [{ ...b.files[0], sha: "c".repeat(40) }] }))],
+    [
+      "different content",
+      patchJson(contentPath, (b) => ({ ...b, content: Buffer.from("{}").toString("base64") })),
+    ],
+    [
+      "upstream record changed",
+      (routes) => {
+        routes[`GET /repos/getpaseo/plugins/contents/${RECORD_PATH}?ref=main`] = jsonResponse({
+          sha: "c".repeat(40),
+        });
+      },
+    ],
+    [
+      "branch head moved",
+      (routes) => {
+        const path = `GET /repos/plaonn/plugins/git/ref/heads/${BRANCH_V103}`;
+        const original = routes[path] as WriteMockRoute;
+        let reads = 0;
+        routes[path] = (req, idx, init) =>
+          ++reads === 1
+            ? original(req, idx, init)
+            : jsonResponse({
+                ref: `refs/heads/${BRANCH_V103}`,
+                object: { type: "commit", sha: FORK_BEHIND_SHA },
+              });
+      },
+    ],
+    [
+      "source tag moved after commit",
+      (routes) => {
+        const path = `GET /repos/plaonn/paseo-poolside/git/tags/${TAG_OBJ_V103}`;
+        let reads = 0;
+        routes[path] = () =>
+          jsonResponse({
+            sha: TAG_OBJ_V103,
+            object: { type: "commit", sha: ++reads === 1 ? COMMIT_V103 : COMMIT_V103_MOVED },
+          });
+      },
+    ],
+  ];
+
+  for (const [label, arrange] of cases) {
+    const routes = baseUpdatePrRoutes();
+    arrange(routes);
+    const run = await runUpdate(routes);
+    assert.equal(run.result.status, "blocked_commit_unverified", label);
+    assert.equal(run.result.exitCode, 1, label);
+    assert.equal(run.prPosts, 0, `${label}: no PR may be opened`);
+    assert.equal(run.result.fallbackSubmissionUrl, undefined, label);
+  }
+
+  const wrongPut = await runUpdate(
+    baseUpdatePrRoutes({
+      putContents: jsonResponse({
+        content: { path: RECORD_PATH, sha: "c".repeat(40) },
+        commit: { sha: UPDATED_COMMIT_SHA },
+      }),
+    }),
+  );
+  assert.equal(wrongPut.result.status, "ambiguous_write_state");
+  assert.equal(wrongPut.prPosts, 0);
+});
+
+test("merge-upstream runs only when fork main is proven purely behind; no write otherwise", async () => {
+  const comparePath = `GET /repos/plaonn/plugins/compare/${UPSTREAM_MAIN_SHA}...${FORK_BEHIND_SHA}`;
+  const behind = {
+    status: "behind",
+    ahead_by: 0,
+    behind_by: 2,
+    merge_base_commit: { sha: FORK_BEHIND_SHA },
+  };
+  const cases: Array<[string, FetchResponseLike, string]> = [
+    ["diverged", jsonResponse({ ...behind, status: "diverged", ahead_by: 1 }), "blocked_fork_diverged"],
+    ["ahead", jsonResponse({ ...behind, status: "ahead", ahead_by: 1, behind_by: 0 }), "blocked_fork_diverged"],
+    ["behind with own commits", jsonResponse({ ...behind, ahead_by: 1 }), "unknown_fork_state"],
+    ["zero behind_by", jsonResponse({ ...behind, behind_by: 0 }), "unknown_fork_state"],
+    ["merge base mismatch", jsonResponse({ ...behind, merge_base_commit: { sha: "0".repeat(40) } }), "unknown_fork_state"],
+    ["malformed", jsonResponse({}), "unknown_fork_state"],
+    ["compare missing", jsonResponse({}, { status: 404 }), "unknown_fork_state"],
+    ["compare failing", jsonResponse({}, { status: 502 }), "unknown_fork_state"],
+  ];
+  for (const [label, compare, status] of cases) {
+    const run = await runUpdate(
+      baseUpdatePrRoutes({
+        forkMainSha: FORK_BEHIND_SHA,
+        extraRoutes: { [comparePath]: compare },
+      }),
+    );
+    assert.equal(run.result.status, status, label);
+    assert.deepEqual(run.writes, [], `${label}: no merge-upstream, branch or PR write`);
+  }
+});
+
+test("manual fallback appears only when no write happened and no submission or branch exists", async () => {
+  const existingBranch = jsonResponse({
+    ref: `refs/heads/${BRANCH_V103}`,
+    object: { type: "commit", sha: UPSTREAM_MAIN_SHA },
+  });
+  const closedBySha = jsonResponse({
+    total_count: 1,
+    incomplete_results: false,
+    items: [{ number: 7403, title: "Review Poolside", state: "closed", html_url: "https://github.com/getpaseo/plugins/pull/7403" }],
+  });
+  const missingFork = jsonResponse({}, { status: 404 });
+
+  const safe = await runUpdate(baseUpdatePrRoutes({ forkRepoResponse: missingFork }));
+  assert.equal(safe.result.status, "blocked_fork_missing");
+  assert.match(renderUpdatePrStepSummary(safe.result), /issues\/new/);
+
+  const unsafe: Array<[string, Parameters<typeof baseUpdatePrRoutes>[0]]> = [
+    ["existing branch", { forkRepoResponse: missingFork, existingForkBranch: existingBranch }],
+    ["closed PR for commit", { forkRepoResponse: missingFork, shaSearch: closedBySha }],
+    ["PR history unreadable", { forkRepoResponse: missingFork, shaSearch: jsonResponse({}, { status: 500 }) }],
+    ["branch state unreadable", { existingForkBranch: jsonResponse({}, { status: 500 }) }],
+    ["merge-upstream attempted", { forkMainSha: FORK_BEHIND_SHA, mergeUpstream: jsonResponse({}, { status: 500 }) }],
+    ["branch write failed", { createRef: jsonResponse({}, { status: 500 }) }],
+    ["branch write rejected", { createRef: jsonResponse({}, { status: 422 }) }],
+    ["file write failed", { putContents: jsonResponse({}, { status: 500 }) }],
+    ["PR rejected", { createPull: jsonResponse({}, { status: 422 }) }],
+  ];
+  for (const [label, overrides] of unsafe) {
+    const run = await runUpdate(baseUpdatePrRoutes(overrides));
+    assert.equal(run.result.exitCode, 1, label);
+    assert.equal(run.result.fallbackSubmissionUrl, undefined, label);
+    const summary = renderUpdatePrStepSummary(run.result);
+    assert.doesNotMatch(summary, /issues\/new/, label);
+    assert.match(summary, /Manual submission link is withheld/, label);
+  }
+});
+
+test("dry-run link is withheld on any earlier submission trace and never offered while a write job is pending", async () => {
+  const branchPath = `/repos/plaonn/plugins/git/ref/heads/${BRANCH_V103}`;
+  const headPath = `/repos/getpaseo/plugins/pulls?state=all&head=${encodeURIComponent(`plaonn:${BRANCH_V103}`)}&per_page=100`;
+  const closed = { number: 7401, title: "Update", state: "closed", html_url: "https://github.com/getpaseo/plugins/pull/7401" };
+  const cases: Array<[string, Record<string, FetchResponseLike>, string]> = [
+    ["fork branch", { [branchPath]: jsonResponse({ ref: `refs/heads/${BRANCH_V103}`, object: { type: "commit", sha: UPSTREAM_MAIN_SHA } }) }, "blocked_branch_exists"],
+    ["closed head PR", { [headPath]: jsonResponse([closed]) }, "duplicate_closed"],
+    ["closed SHA PR", { "/search/issues": jsonResponse({ incomplete_results: false, items: [closed] }) }, "duplicate_closed"],
+    ["search incomplete", { "/search/issues": jsonResponse({ incomplete_results: true, items: [] }) }, "unknown_upstream"],
+  ];
+  for (const [label, extraRoutes, status] of cases) {
+    const { fetchImpl } = createRecordedFetch(baseStableReleaseRoutes({ extraRoutes }));
+    const result = await preparePaseoSubmission({
+      client: new GitHubReadOnlyClient({ fetchImpl }),
+      mode: "workflow_dispatch_dry_run",
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+    });
+    assert.equal(result.status, status, label);
+    assert.equal(result.submissionUrl, undefined, label);
+    assert.doesNotMatch(renderStepSummary(result), /issues\/new/, label);
+  }
+
+  for (const mode of ["release", "manual_recovery"] as const) {
+    const { fetchImpl } = createRecordedFetch(baseStableReleaseRoutes());
+    const result = await preparePaseoSubmission({
+      client: new GitHubReadOnlyClient({ fetchImpl }),
+      mode,
+      sourceRepo: "plaonn/paseo-poolside",
+      tag: "v1.0.3",
+      expectedCommit: COMMIT_V103,
+    });
+    assert.equal(result.status, "ready", mode);
+    assert.equal(result.submissionUrl, undefined, mode);
+    assert.doesNotMatch(renderStepSummary(result), /issues\/new/, mode);
+  }
+});
+
+const readWorkflow = (name: string) =>
+  readFileSync(fileURLToPath(new NodeURL(`../.github/workflows/${name}`, import.meta.url)), "utf8");
+
+test("trusted code is pinned to the immutable workflow_sha and recovery is main-only", () => {
+  for (const name of ["paseo-release-submission.yml", "paseo-release-pr-recovery.yml"]) {
+    const doc = readWorkflow(name);
+    const refs = [...doc.matchAll(/^\s+ref:\s*(.+)$/gm)].map((m) => m[1].trim());
+    assert.deepEqual(
+      refs,
+      [
+        "${{ github.workflow_sha }}",
+        "${{ steps.resolve.outputs.commit_sha }}",
+        "${{ github.workflow_sha }}",
+      ],
+      name,
+    );
+    const writeJob = doc.slice(doc.indexOf("\n  open-upstream-update-pr:"));
+    assert.equal(writeJob.match(/actions\/checkout@/g)?.length, 1, name);
+    assert.doesNotMatch(writeJob, /\bnpm\b|release-checkout|steps\.resolve/, name);
+  }
+  const recovery = readWorkflow("paseo-release-pr-recovery.yml");
+  assert.equal(recovery.match(/github\.ref == 'refs\/heads\/main'/g)?.length, 2);
+});
+
+test("CLI refuses manual recovery from any ref other than main with zero network calls", async () => {
+  for (const ref of [undefined, "refs/heads/feature", "refs/tags/v1.0.3"]) {
+    const { fetchImpl, calls } = createRecordedWriteFetch(baseUpdatePrRoutes());
+    const code = await runCli(["open-pr"], {
+      fetchImpl,
+      env: {
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        RECOVERY_MODE: "true",
+        GITHUB_REF: ref,
+        GITHUB_REPOSITORY: "plaonn/paseo-poolside",
+        RELEASE_TAG: "v1.0.3",
+        EXPECTED_COMMIT_SHA: COMMIT_V103,
+        CONFIRM_OPEN_PR: "open-pr:v1.0.3",
+        PASEO_PLUGINS_PR_TOKEN: SYNTHETIC_PR_TOKEN,
+      },
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(code, 1, String(ref));
+    assert.equal(calls.length, 0, String(ref));
+  }
+});
+
+test("every registration write job shares one non-cancelling repository-wide mutex", () => {
+  const groups: string[] = [];
+  for (const name of ["paseo-release-submission.yml", "paseo-release-pr-recovery.yml"]) {
+    const jobs = readWorkflow(name).split(/^jobs:\s*$/m)[1].split(/(?=^ {2}[a-z][a-z-]*:\s*$)/m);
+    const writeJobs = jobs.filter((job) => job.includes("secrets."));
+    assert.equal(writeJobs.length, 1, name);
+    const mutex = /^ {4}concurrency:\n {6}group: (.+)\n {6}cancel-in-progress: false$/m.exec(writeJobs[0]);
+    assert.ok(mutex, `${name}: write job needs a job-level mutex`);
+    assert.doesNotMatch(mutex[1], /\$\{\{/, "group must not vary by tag, input or event");
+    groups.push(mutex[1]);
+  }
+  assert.equal(new Set(groups).size, 1);
+});
+
+// Two different releases against one shared synthetic upstream. This models the
+// mutex with a promise chain; it does not exercise GitHub's own scheduler.
+test("racing releases open two PRs unlocked, and exactly one under the mutex", async () => {
+  const COMMIT_V104 = "4".repeat(40);
+  const race = async (locked: boolean) => {
+    const openPulls: Record<string, unknown>[] = [];
+    const writesByTag = new Map<string, number>();
+    let tail: Promise<unknown> = Promise.resolve();
+    const run = (tag: string, commit: string) => {
+      const branch = buildUpdateBranchName(tag, commit);
+      const routes = baseUpdatePrRoutes({ tag, commit });
+      routes["GET /repos/getpaseo/plugins/pulls?state=open&per_page=100"] = () =>
+        jsonResponse(openPulls);
+      routes["POST /repos/getpaseo/plugins/pulls"] = () => {
+        const payload = pullPayload(branch, { title: `Update plaonn/poolside to ${tag}` });
+        openPulls.push(payload);
+        return jsonResponse(payload, { status: 201 });
+      };
+      routes["GET /repos/getpaseo/plugins/pulls/7450"] = () => jsonResponse(pullPayload(branch));
+      const { fetchImpl, calls } = createRecordedWriteFetch(routes);
+      const execute = async () => {
+        const result = await openUpstreamUpdatePr({
+          mode: "release",
+          sourceRepo: "plaonn/paseo-poolside",
+          tag,
+          expectedCommit: commit,
+          prToken: SYNTHETIC_PR_TOKEN,
+          fetchImpl,
+        });
+        writesByTag.set(tag, calls.filter((c) => c.method !== "GET").length);
+        return result;
+      };
+      if (!locked) return execute();
+      const next = tail.then(execute);
+      tail = next;
+      return next;
+    };
+    const results = await Promise.all([run("v1.0.3", COMMIT_V103), run("v1.0.4", COMMIT_V104)]);
+    return { openPulls, writesByTag, statuses: results.map((r) => r.status) };
+  };
+
+  const unlocked = await race(false);
+  assert.equal(unlocked.openPulls.length, 2, "duplicate check alone cannot close the race");
+
+  const locked = await race(true);
+  assert.deepEqual(locked.statuses, ["pr_created", "duplicate_open"]);
+  assert.equal(locked.openPulls.length, 1);
+  assert.equal(locked.writesByTag.get("v1.0.4"), 0);
 });
