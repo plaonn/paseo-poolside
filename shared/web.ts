@@ -35,7 +35,7 @@ export type WebStatus = z.infer<typeof webStatusSchema>;
 
 export const readWebStatus = defineRpc({
   name: "poolside.web-status",
-  input: z.object({}),
+  input: z.object({ retry: z.boolean().optional() }),
   output: webStatusSchema,
 });
 

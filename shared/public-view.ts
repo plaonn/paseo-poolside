@@ -109,17 +109,8 @@ export function buildPublicUsage(
   }
 
   const rank = new Map(data.order?.map((id, i) => [id, i]));
-  const orderedCards = data.cards
-    .map((card, index) => ({ card, index }))
-    .sort(
-      (a, b) =>
-        (rank.get(a.card.orderId ?? "") ?? rank.size) -
-          (rank.get(b.card.orderId ?? "") ?? rank.size) || a.index - b.index,
-    )
-    .map(({ card }) => card);
-
   const sourceTotals = new Map<string, number>();
-  for (const card of orderedCards) {
+  for (const card of data.cards) {
     const publicSource =
       card.source && KNOWN_SOURCES.has(card.source) ? card.source : "source";
     sourceTotals.set(publicSource, (sourceTotals.get(publicSource) ?? 0) + 1);
@@ -128,8 +119,10 @@ export function buildPublicUsage(
   const expired = (reset: number | null | undefined) =>
     typeof reset === "number" && Number.isFinite(reset) && reset <= now;
 
+  // Assign anonymous account numbers from data.cards before applying saved order,
+  // matching shared/project.ts while omitting orderId from the public output.
   const sourceCounts = new Map<string, number>();
-  const accounts: PublicAccount[] = orderedCards.map((card) => {
+  const numbered = data.cards.map((card, index) => {
     const publicSource =
       card.source && KNOWN_SOURCES.has(card.source) ? card.source : "source";
     const baseName = KNOWN_SOURCES.get(publicSource) ?? "Source";
@@ -210,7 +203,7 @@ export function buildPublicUsage(
         return buildRuler(m, win.id, pairedId, win.expired, slotLive);
       });
 
-    return {
+    const account: PublicAccount = {
       source: publicSource,
       key: n === 1 ? publicSource : `${publicSource}#${n}`,
       name: multiple ? `${baseName} #${n}` : baseName,
@@ -225,7 +218,16 @@ export function buildPublicUsage(
       windows,
       activity: { rulers },
     };
+    return { account, orderId: card.orderId, index };
   });
+
+  const accounts = numbered
+    .sort(
+      (a, b) =>
+        (rank.get(a.orderId ?? "") ?? rank.size) -
+          (rank.get(b.orderId ?? "") ?? rank.size) || a.index - b.index,
+    )
+    .map(({ account }) => account);
 
   return {
     version: 1,

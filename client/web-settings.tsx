@@ -41,6 +41,8 @@ export const webMessages = defineTranslations({
       listening: "Listening on 127.0.0.1",
       portInUse: "Selected port is already in use.",
       portDenied: "Permission denied for the selected port.",
+      configInvalid: "Web view settings are invalid.",
+      statusFailed: "Could not check the local web server status.",
       bindFailed: "Could not start the local web server.",
       loading: "Loading…",
       retry: "Retry",
@@ -58,6 +60,8 @@ export const webMessages = defineTranslations({
       listening: "127.0.0.1에서 수신 중",
       portInUse: "선택한 포트가 이미 사용 중입니다.",
       portDenied: "선택한 포트에 바인딩할 권한이 없습니다.",
+      configInvalid: "웹 보기 설정이 올바르지 않습니다.",
+      statusFailed: "로컬 웹 서버 상태를 확인하지 못했습니다.",
       bindFailed: "로컬 웹 서버를 시작하지 못했습니다.",
       loading: "불러오는 중…",
       retry: "다시 시도",
@@ -91,6 +95,9 @@ export function WebViewSettings() {
   const inputRef = useRef<SettingsInputHandle>(null);
   const [draftPort, setDraftPort] = useState(String(DEFAULT_WEB_PORT));
   const [status, setStatus] = useState<WebStatus | undefined>();
+  const [statusLoadFailed, setStatusLoadFailed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const statusRequestRef = useRef(0);
 
   const savedEnabled =
     settings.status === "ready" ? settings.values.enabled : false;
@@ -105,16 +112,27 @@ export function WebViewSettings() {
     inputRef.current?.replaceText(text);
   }, [settings.status, savedPort]);
 
+  const loadStatus = async (retry: boolean) => {
+    const req = ++statusRequestRef.current;
+    setRetrying(retry);
+    try {
+      const next = await fetchStatus(retry ? { retry: true } : {});
+      if (statusRequestRef.current === req) {
+        setStatus(next);
+        setStatusLoadFailed(false);
+      }
+    } catch {
+      if (statusRequestRef.current === req) setStatusLoadFailed(true);
+    } finally {
+      if (statusRequestRef.current === req) setRetrying(false);
+    }
+  };
+
   useEffect(() => {
     if (settings.status !== "ready") return;
-    let active = true;
-    void fetchStatus({})
-      .then((next) => {
-        if (active) setStatus(next);
-      })
-      .catch(() => {});
+    void loadStatus(false);
     return () => {
-      active = false;
+      statusRequestRef.current++;
     };
   }, [fetchStatus, settings.status, savedEnabled, savedPort, revision]);
 
@@ -130,9 +148,13 @@ export function WebViewSettings() {
       ? t("portInUse")
       : status?.error === "EACCES"
         ? t("portDenied")
-        : status?.error
-          ? t("bindFailed")
-          : undefined;
+        : status?.error === "invalid_port"
+          ? t("portInvalid")
+          : status?.error === "invalid_config"
+            ? t("configInvalid")
+            : status?.error
+              ? t("bindFailed")
+              : undefined;
 
   return (
     <SettingsSection title={t("section")}>
@@ -177,17 +199,46 @@ export function WebViewSettings() {
                 }
               />
             )}
-            {settings.values.enabled && status && (
-              <SettingsRow
+            {settings.values.enabled && statusLoadFailed && (
+              <SettingsAction
                 label={t("status")}
-                hint={
-                  status.listening && status.port
-                    ? `${t("listening")} · http://${WEB_HOST}:${status.port}/ · /usage.json`
-                    : undefined
-                }
-                error={statusError}
+                error={t("statusFailed")}
+                actionLabel={t("retry")}
+                disabled={retrying || settings.saving}
+                onPress={() => void loadStatus(true)}
               />
             )}
+            {settings.values.enabled && !statusLoadFailed && !status && (
+              <SettingsRow label={t("status")} hint={t("loading")} />
+            )}
+            {settings.values.enabled &&
+              !statusLoadFailed &&
+              status &&
+              (status.listening && status.port ? (
+                <SettingsRow
+                  label={t("status")}
+                  hint={`${t("listening")} · http://${WEB_HOST}:${status.port}/ · /usage.json`}
+                />
+              ) : (
+                <SettingsAction
+                  label={t("status")}
+                  error={statusError ?? t("bindFailed")}
+                  actionLabel={t("retry")}
+                  disabled={retrying || settings.saving}
+                  onPress={() => void loadStatus(true)}
+                />
+              ))}
+            {!settings.values.enabled &&
+              !statusLoadFailed &&
+              status?.error === "invalid_config" && (
+                <SettingsAction
+                  label={t("status")}
+                  error={t("configInvalid")}
+                  actionLabel={t("retry")}
+                  disabled={retrying || settings.saving}
+                  onPress={() => void loadStatus(true)}
+                />
+              )}
           </>
         )}
       </SettingsCard>

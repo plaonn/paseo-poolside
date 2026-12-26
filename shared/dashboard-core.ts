@@ -1439,16 +1439,40 @@ const WEB_BRIDGE = String.raw`const POLL_MS = 15000;
 let pollTimer = null;
 let inFlight = false;
 
-function markRetained(doc) {
+function markRetained(doc, nowMs = Date.now()) {
   return {
     ...doc,
     failed: true,
-    accounts: (doc.accounts || []).map(a => ({
-      ...a,
-      retained: true,
-      canEstimate: false,
-      forecastAt: null,
-    })),
+    accounts: (doc.accounts || []).map(a => {
+      const expiredIds = new Set();
+      const windows = (a.windows || []).map(w => {
+        const resetMs = Date.parse(w.resetsAt || "");
+        const passed = Boolean(w.expired) || (Number.isFinite(resetMs) && resetMs <= nowMs);
+        if (passed && w.id) expiredIds.add(w.id);
+        return passed
+          ? { ...w, expired: true, usedPct: null, remainingPct: null }
+          : w;
+      });
+      const rulers = accountRulers(a).map(r => {
+        if (!r || typeof r !== "object") return r;
+        if (r.weeklyId && expiredIds.has(r.weeklyId)) {
+          return {
+            weeklyId: r.weeklyId,
+            ...(r.fiveHourId ? { fiveHourId: r.fiveHourId } : {}),
+            status: r.fiveHourId ? "unavailable" : "unpaired",
+          };
+        }
+        return "slot" in r ? { ...r, slot: null } : r;
+      });
+      return {
+        ...a,
+        retained: true,
+        canEstimate: false,
+        forecastAt: null,
+        windows,
+        ...(a.activity ? { activity: { ...a.activity, rulers } } : {}),
+      };
+    }),
   };
 }
 

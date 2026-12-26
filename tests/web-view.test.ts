@@ -22,6 +22,7 @@ import {
   createWebController,
   startWebServer,
 } from "../server/web";
+import { project } from "../shared/project";
 import { buildPublicUsage } from "../shared/public-view";
 import { FIVE, FRESH, WEEK, type ViewData } from "../shared/report";
 import {
@@ -1004,10 +1005,11 @@ test("read-only web script renders waiting, live remaining/used, aged, stale and
   const updated = make("span");
   const app = make("main");
   const timers: Array<() => void> = [];
+  let currentNow = now;
   let keydown: ((ev: { key: string; repeat?: boolean }) => void) | undefined;
   class FixedDate extends Date {
     static now() {
-      return now;
+      return currentNow;
     }
   }
   const baseUrl = `http://${WEB_HOST}:${srv.port}/`;
@@ -1116,4 +1118,210 @@ test("read-only web script renders waiting, live remaining/used, aged, stale and
   assert.equal(byClass(app, "stale-card").length, 1);
   assert.equal(byClass(app, "pace").length, 0);
   assert.equal(byClass(app, "slot").length, 0);
+  assert.deepEqual(
+    byClass(app, "row-pct").map((n) => n.textContent),
+    ["40% used", "38% used"],
+  );
+
+  // 5) Outage continuing past 5h reset recomputes 5h expiry to "—" without inventing data,
+  //    while weekly keeps its dimmed reading and weekly cuts until weekly reset.
+  currentNow = fiveReset + 60000;
+  timers.pop()!();
+  await flushPoll();
+  assert.deepEqual(
+    byClass(app, "row-pct").map((n) => n.textContent),
+    ["—", "38% used"],
+  );
+  assert.equal(byClass(app, "reset-passed").length, 1);
+  assert.equal(byClass(app, "slot").length, 0);
+  assert.ok(byClass(app, "cut").length > 0);
+  assert.equal(byClass(byClass(app, "row")[0], "bar")[0].children.length, 0);
+
+  // 6) Outage continuing past weekly reset recomputes weekly expiry to "—" and drops cuts.
+  currentNow = weekReset + 60000;
+  timers.pop()!();
+  await flushPoll();
+  assert.deepEqual(
+    byClass(app, "row-pct").map((n) => n.textContent),
+    ["—", "—"],
+  );
+  assert.equal(byClass(app, "reset-passed").length, 2);
+  assert.equal(byClass(app, "cut").length, 0);
+  assert.equal(byClass(byClass(app, "row")[1], "bar")[0].children.length, 0);
+});
+
+test("reversed relative card order preserves canonical data.cards numbering to match project()", () => {
+  const mk = (sourceId: string, id: string, pct: number) => ({
+    id,
+    sourceId,
+    sourceLabel: sourceId.toUpperCase(),
+    successfulAt: iso(now),
+    report: {
+      status: "available",
+      observedAt: iso(now),
+      windows: [
+        {
+          id: "w5",
+          durationSeconds: FIVE,
+          remainingPct: pct,
+          resetsAt: iso(now + 3600000),
+        },
+      ],
+    },
+  });
+  const view = collect(
+    [
+      mk("codex", "codex:a", 11),
+      mk("codex", "codex:b", 22),
+      mk("custom-one", "custom:a", 33),
+      mk("custom-two", "custom:b", 44),
+    ],
+    {},
+    now,
+  );
+  // Reverse Codex #2 before Codex #1 and second unknown source before first.
+  const [codex1, codex2, custom1, custom2] = view.cards.map((c) => c.orderId!);
+  view.order = [codex2, custom2, codex1, custom1];
+
+  const projected = project(view, [], now)!;
+  const pub = buildPublicUsage(view, "remaining", now);
+
+  assert.deepEqual(
+    projected.accounts.filter((a) => a.source === "codex").map((a) => a.key),
+    ["codex#2", "codex"],
+  );
+  assert.deepEqual(
+    pub.accounts.map((a) => [a.key, a.name, a.windows[0].remainingPct]),
+    [
+      ["codex#2", "Codex #2", 22],
+      ["source#2", "Source #2", 44],
+      ["codex", "Codex #1", 11],
+      ["source", "Source #1", 33],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(pub), /orderId|[a-f0-9]{64}|custom-/);
+});
+
+test("startup bind failure stays fail-closed, surfaces safe error, and recovers on explicit manual retry without extra sampler calls", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "poolside-retry-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const cliLog = join(dir, "cli-calls.log");
+  const fakeCli = join(dir, "fake-paseo");
+  writeFileSync(
+    fakeCli,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "${cliLog}"
+echo '[]'
+`,
+    "utf8",
+  );
+  chmodSync(fakeCli, 0o755);
+
+  const prevHome = process.env.PASEO_HOME;
+  const prevCli = process.env.PASEO_CLI;
+  process.env.PASEO_HOME = dir;
+  process.env.PASEO_CLI = fakeCli;
+  t.after(() => {
+    if (prevHome === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = prevHome;
+    if (prevCli === undefined) delete process.env.PASEO_CLI;
+    else process.env.PASEO_CLI = prevCli;
+  });
+
+  // Occupy a loopback port before plugin startup.
+  const blocker = createNetServer();
+  await new Promise<void>((resolve) => blocker.listen(0, WEB_HOST, resolve));
+  let blockerOpen = true;
+  const releaseBlocker = async () => {
+    if (!blockerOpen) return;
+    blockerOpen = false;
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
+  };
+  t.after(releaseBlocker);
+  const busyPort = (blocker.address() as AddressInfo).port;
+
+  let readShouldReject = false;
+  const handlers = new Map<string, (input: unknown) => unknown>();
+  const mockServer = {
+    registerSettings<Schema extends ZodType>(
+      def: SettingsDefinition<Schema>,
+    ): PluginSettings<Schema> {
+      const initial =
+        def.id === "poolside-web"
+          ? def.schema.parse({ enabled: true, port: busyPort })
+          : def.schema.parse({});
+      return {
+        read: async () => {
+          if (def.id === "poolside-web" && readShouldReject) {
+            throw new Error("synthetic settings read failure /private/path");
+          }
+          return {
+            status: "ready",
+            revision: "1",
+            values: initial,
+          } as PluginSettingsState<Schema>;
+        },
+        subscribe: () => () => {},
+      };
+    },
+    handle(contract: { name: string }, handler: (input: unknown) => unknown) {
+      handlers.set(contract.name, handler);
+    },
+  } as unknown as PluginServerContext;
+
+  const dispose = contribute(mockServer);
+  t.after(() => dispose());
+
+  const getStatus = (input: { retry?: boolean } = {}) =>
+    handlers.get(readWebStatus.name)!(input) as Promise<{
+      enabled: boolean;
+      listening: boolean;
+      port: number | null;
+      error: string | null;
+    }>;
+
+  // Startup bind failure is visible with a safe error code and stays closed.
+  const failed = await getStatus();
+  assert.deepEqual(failed, {
+    enabled: true,
+    listening: false,
+    port: busyPort,
+    error: "EADDRINUSE",
+  });
+
+  // Free the port: server does NOT auto-retry in background; explicit manual retry recovers once.
+  await releaseBlocker();
+  assert.equal((await getStatus()).listening, false);
+  const recovered = await getStatus({ retry: true });
+  assert.deepEqual(recovered, {
+    enabled: true,
+    listening: true,
+    port: busyPort,
+    error: null,
+  });
+  assert.equal((await httpFetch(busyPort, "/usage.json")).status, 200);
+
+  // Manual retry while already listening is a safe no-op.
+  assert.deepEqual(await getStatus({ retry: true }), recovered);
+
+  // Settings read failure during manual retry fails closed with safe error code (never raw error).
+  readShouldReject = true;
+  const readFailed = await getStatus({ retry: true });
+  assert.deepEqual(readFailed, {
+    enabled: false,
+    listening: false,
+    port: null,
+    error: "invalid_config",
+  });
+  await assert.rejects(() => httpFetch(busyPort, "/usage.json"));
+
+  // Wait briefly for initial poll to flush log, then confirm zero extra CLI calls.
+  for (let i = 0; i < 40; i++) {
+    const view = (await handlers.get("poolside.view")!({ detail: false })) as ViewData;
+    if (view.checked !== null) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  const loggedCalls = readFileSync(cliLog, "utf8").trim().split("\n");
+  assert.equal(loggedCalls.length, 1);
 });

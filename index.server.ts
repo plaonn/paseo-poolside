@@ -51,16 +51,15 @@ export default function contribute(server: PluginServerContext) {
       Date.now(),
     ),
   );
-  const applyWeb = (state: Awaited<ReturnType<typeof webConfig.read>>) => {
-    void web.apply(state.status === "ready" ? state.values : null);
-  };
+  const applyWeb = (state: Awaited<ReturnType<typeof webConfig.read>>) =>
+    web.apply(state.status === "ready" ? state.values : null);
   const stopDisplayWatch = displayConfig.subscribe((state) => {
     sawDisplayEvent = true;
     applyDisplay(state);
   });
   const stopWebWatch = webConfig.subscribe((state) => {
     sawWebEvent = true;
-    applyWeb(state);
+    void applyWeb(state);
   });
   void displayConfig.read().then(
     (state) => {
@@ -68,11 +67,13 @@ export default function contribute(server: PluginServerContext) {
     },
     () => {},
   );
-  void webConfig.read().then(
+  const initialWeb = webConfig.read().then(
     (state) => {
-      if (!sawWebEvent && !stop.signal.aborted) applyWeb(state);
+      if (!sawWebEvent && !stop.signal.aborted) return applyWeb(state);
     },
-    () => {},
+    () => {
+      if (!sawWebEvent && !stop.signal.aborted) return web.apply(null);
+    },
   );
 
   server.handle(readView, ({ detail }) => ({
@@ -85,7 +86,16 @@ export default function contribute(server: PluginServerContext) {
   server.handle(saveOrder, ({ keys }) => ({
     saved: order.save(keys, usage.read(true).cards),
   }));
-  server.handle(readWebStatus, () => web.ready());
+  server.handle(readWebStatus, async ({ retry }) => {
+    await initialWeb;
+    if (!retry) return web.ready();
+    try {
+      const state = await webConfig.read();
+      return await web.apply(state.status === "ready" ? state.values : null);
+    } catch {
+      return await web.apply(null);
+    }
+  });
   void usage.poll();
   const timer = setInterval(() => void usage.poll(), 60000);
   return async () => {
