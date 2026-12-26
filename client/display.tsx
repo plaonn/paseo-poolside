@@ -16,6 +16,7 @@ import {
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { display, type DisplayAs } from "../shared/display";
+import { WebViewSettings } from "./web-settings";
 
 export const messages = defineTranslations({
   resources: {
@@ -77,26 +78,29 @@ export function DisplaySettings() {
   const settings = useSettings(display);
   const { t } = useTranslation(messages);
   return (
-    <SettingsSection title={t("sidebar")}>
-      <SettingsCard>
-        {settings.status !== "ready" || settings.saveError ? (
-          <DisplayFeedback settings={settings} label={t("inline")} />
-        ) : (
-          <SettingsSwitch
-            label={t("inline")}
-            hint={t("hint")}
-            value={settings.values.inline}
-            disabled={settings.saving}
-            onValueChange={(inline) =>
-              void settings.save(
-                { ...settings.values, inline },
-                settings.revision,
-              )
-            }
-          />
-        )}
-      </SettingsCard>
-    </SettingsSection>
+    <>
+      <SettingsSection title={t("sidebar")}>
+        <SettingsCard>
+          {settings.status !== "ready" || settings.saveError ? (
+            <DisplayFeedback settings={settings} label={t("inline")} />
+          ) : (
+            <SettingsSwitch
+              label={t("inline")}
+              hint={t("hint")}
+              value={settings.values.inline}
+              disabled={settings.saving}
+              onValueChange={(inline) =>
+                void settings.save(
+                  { ...settings.values, inline },
+                  settings.revision,
+                )
+              }
+            />
+          )}
+        </SettingsCard>
+      </SettingsSection>
+      <WebViewSettings />
+    </>
   );
 }
 

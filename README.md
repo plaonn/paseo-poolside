@@ -58,6 +58,12 @@ Only a newer provider observation (or successful fetch timestamp if observation 
 
 History lives in `plugin-data/poolside/history-v1.json` under the host's Paseo home. The file contains hashed keys, numerical segment endpoints, flags and sample counts. It retains up to 80 segments per pair and prunes segments older than 14 days on successful reads. Counts are cumulative while a pair is retained. Treat usage timing as private. Clients on this host can see provider labels, plans, filtered icons, balances and meters. The detail screen also shows provider-supplied account labels (which may be email addresses) and display details. Be mindful of this when sharing screenshots. Poolside keeps these labels out of its history, order file and pin preferences. Pins use hashed report and item keys in host settings. Poolside excludes raw report IDs, authentication inputs, raw errors and CLI dumps from the view. Poolside has no external upload endpoint.
 
+## Optional read-only web view
+
+Under **Plugin settings → Read-only web view**, you can optionally enable a loopback HTTP server bound only to `127.0.0.1` on an unprivileged port (`1024`–`65535`, default `4787`). It is off by default, so existing installs do not open any listening port.
+
+When enabled, Poolside serves a read-only usage page at `/` and an anonymized `/usage.json` directly from the same in-memory sampled data (without extra CLI polling, forced refreshes or model prompts). The web page reuses Poolside's meter, pace, weekly scale and reset rendering with pin, refresh and reorder controls removed. Responses use `Cache-Control: no-store` and a strict allowlist that omits account labels/emails, report IDs, stable account hashes and pin keys, plans, display details, balances, raw icons, custom labels, paths and raw errors.
+
 ## Remove
 
 ```sh
