@@ -826,7 +826,9 @@ export class GitHubReadOnlyClient {
       timedOut = true;
       controller.abort();
     }, this.timeoutMs);
-    timer.unref?.();
+    // Not unref'd: on Node 22.13 an unref'd timer does not keep the loop alive while
+    // fetch is pending, so a stuck request could drain the loop instead of failing
+    // as network_error. The timer is cleared in finally.
 
     let response: FetchResponseLike;
     let rawText: string;
@@ -1116,7 +1118,9 @@ export class GitHubPrWriteClient {
       timedOut = true;
       controller.abort();
     }, this.timeoutMs);
-    timer.unref?.();
+    // Not unref'd: on Node 22.13 an unref'd timer does not keep the loop alive while
+    // fetch is pending, so a stuck request could drain the loop instead of failing
+    // as network_error. The timer is cleared in finally.
 
     let response: FetchResponseLike;
     let rawText: string;
