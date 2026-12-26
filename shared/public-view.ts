@@ -1,13 +1,17 @@
+import { ACTIVITY_FRESH_MS, type ActivitySnapshot, type Running } from "./activity";
 import type { DisplayAs } from "./display";
 import { hasPools, isPoolWindow, poolId, poolLabel } from "./pools";
 import { buildRuler, iso } from "./project";
+import {
+  KNOWN_SOURCES,
+  PUBLIC_BALANCES,
+  publicDetail,
+  publicIcon,
+  publicPlan,
+  publicWindowLabel,
+} from "./public-labels";
 import { FIVE, SKEW, WEEK, fresh, type ViewData } from "./report";
 
-const KNOWN_SOURCES = new Map<string, string>([
-  ["claude", "Claude"],
-  ["codex", "Codex"],
-  ["antigravity", "Antigravity"],
-]);
 const KNOWN_POOLS = new Set(["gemini", "3p"]);
 const ALLOWED_TONES = new Set(["default", "ok", "warning", "danger"] as const);
 const ALLOWED_STATUSES = new Set(["available", "pending", "unavailable"] as const);
@@ -45,6 +49,20 @@ export type PublicAccount = {
   activity: {
     rulers: PublicRuler[];
   };
+  plan?: string;
+  icon?: string;
+  balances?: PublicBalance[];
+  details?: { label: string; value: string }[];
+  running?: Running | null;
+};
+
+export type PublicBalance = {
+  label: string;
+  unit?: "usd" | "credits" | "requests" | "tokens";
+  remaining: number | null;
+  used: number | null;
+  limit: number | null;
+  resetsAt: string | null;
 };
 
 export type PublicUsageDoc = {
@@ -53,6 +71,7 @@ export type PublicUsageDoc = {
   failed: boolean;
   displayAs: DisplayAs;
   accounts: PublicAccount[];
+  activity?: { sampledAt: string | null };
 };
 
 function finitePct(value: number | null | undefined): number | null {
@@ -91,11 +110,14 @@ function publicPoolName(
 
 // Strict allowlist projection for the optional loopback web page and /usage.json.
 // Excludes account labels/emails, report IDs, stable hashes/orderIds/pinKeys,
-// plans, details, balances, raw icons, custom labels, paths, tokens and errors.
+// paths, tokens and errors. Plans, icons, window labels, balances and details of
+// the three known sources pass only through shared/public-labels.ts.
 export function buildPublicUsage(
   data: ViewData,
   displayAs: DisplayAs = "remaining",
   now = data.checked ?? Date.now(),
+  // undefined: activity is not collected. null: no sample yet.
+  activity?: ActivitySnapshot | null,
 ): PublicUsageDoc {
   const mode: DisplayAs = displayAs === "used" ? "used" : "remaining";
   if (data.checked === null) {
@@ -118,6 +140,12 @@ export function buildPublicUsage(
 
   const expired = (reset: number | null | undefined) =>
     typeof reset === "number" && Number.isFinite(reset) && reset <= now;
+  const activityFresh =
+    activity != null &&
+    now - activity.sampledAt <= ACTIVITY_FRESH_MS &&
+    activity.sampledAt <= now + SKEW;
+  const amount = (value: number | null | undefined) =>
+    typeof value === "number" && Number.isFinite(value) ? value : null;
 
   // Assign anonymous account numbers from data.cards before applying saved order,
   // matching shared/project.ts while omitting orderId from the public output.
@@ -150,16 +178,21 @@ export function buildPublicUsage(
     const usedIds = new Set<string>();
     const anonPools = new Map<string, { id: string; label: string }>();
 
+    const known = KNOWN_SOURCES.has(publicSource);
+    const usedLabels = new Set<string>();
     const windows: PublicWindow[] = card.meters.map((m, i) => {
       const duration = finiteDuration(m.seconds);
       let id = "window-" + i;
       let label = durationLabel(duration, i);
+      let named = known;
 
       if (hasPools(publicSource) && isPoolWindow(m.id)) {
         const rawPool = poolId(m.id);
         const suffix = m.id.endsWith("-5h") ? "5h" : "weekly";
         if (rawPool) {
           const anon = publicPoolName(rawPool, anonPools);
+          // An anonymized pool keeps its generic name.
+          if (!KNOWN_POOLS.has(rawPool)) named = false;
           const candidateId = `${anon.id}-${suffix}`;
           if (!usedIds.has(candidateId)) {
             id = candidateId;
@@ -170,6 +203,11 @@ export function buildPublicUsage(
       while (usedIds.has(id)) id = `window-${i}-${usedIds.size}`;
       usedIds.add(id);
       if (!idMap.has(m.id)) idMap.set(m.id, id);
+      if (named) label = publicWindowLabel(m.label) ?? label;
+      // Two weekly limits must stay distinguishable when a name is withheld.
+      for (let n = 2, base = label; usedLabels.has(label); n++)
+        label = `${base} (${n})`;
+      usedLabels.add(label);
 
       const passed = expired(m.reset);
       const tone =
@@ -218,6 +256,39 @@ export function buildPublicUsage(
       windows,
       activity: { rulers },
     };
+    if (known) {
+      const plan = publicPlan(card.plan);
+      if (plan) account.plan = plan;
+      const icon = publicIcon(card.icon);
+      if (icon) account.icon = icon;
+      const balances = (card.balances ?? [])
+        .filter((b) => PUBLIC_BALANCES.has(b.label))
+        .map((b): PublicBalance => {
+          const passed = expired(b.reset);
+          return {
+            label: b.label,
+            ...(b.unit && { unit: b.unit }),
+            remaining: passed ? null : amount(b.remaining),
+            used: passed ? null : amount(b.used),
+            limit: passed ? null : amount(b.limit),
+            resetsAt: iso(b.reset),
+          };
+        });
+      if (balances.length) account.balances = balances;
+      const details = (card.details ?? []).flatMap(
+        (d) => publicDetail(d.label, d.value) ?? [],
+      );
+      if (details.length) account.details = details;
+      if (activity !== undefined) {
+        // Agents name a provider, not a login: two accounts cannot be told apart.
+        account.running =
+          activityFresh && sourceTotals.get(publicSource) === 1
+            ? activity!.providers.has(publicSource)
+              ? activity!.providers.get(publicSource)!
+              : { fg: 0, bg: 0, details: [] }
+            : null;
+      }
+    }
     return { account, orderId: card.orderId, index };
   });
 
@@ -235,5 +306,8 @@ export function buildPublicUsage(
     failed: Boolean(data.failed),
     displayAs: mode,
     accounts,
+    ...(activity !== undefined && {
+      activity: { sampledAt: iso(activity?.sampledAt) },
+    }),
   };
 }

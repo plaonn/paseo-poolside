@@ -71,7 +71,15 @@ History lives in `plugin-data/poolside/history-v1.json` under the host's Paseo h
 
 Under **Plugin settings → Read-only web view**, you can optionally enable a loopback HTTP server bound only to `127.0.0.1` on an unprivileged port (`1024`–`65535`, default `4787`). It is off by default, so existing installs do not open any listening port.
 
-When enabled, Poolside serves a read-only usage page at `/` and an anonymized `/usage.json` directly from the same in-memory sampled data (without extra CLI polling, forced refreshes or model prompts). The web page reuses Poolside's meter, pace, weekly scale and reset rendering with pin, refresh and reorder controls removed. Responses use `Cache-Control: no-store` and a strict allowlist that omits account labels/emails, report IDs, stable account hashes and pin keys, plans, display details, balances, raw icons, custom labels, paths and raw errors.
+When enabled, Poolside serves a read-only usage page at `/` and an anonymized `/usage.json` from the same in-memory usage data (no extra usage polling, forced refreshes or model prompts). Pin, refresh and host reorder controls are removed. The server has no login, so anyone who can reach the port can read the page.
+
+The page has two views. **Activity** (default) shows the meters, weekly scales, five-hour slots, row details and running agents. **Paseo** shows plain meters. **Order** moves cards up and down. Both choices are kept in that browser's local storage and never change the host's card order.
+
+**What is published.** For Claude, Codex and Antigravity: plan names, provider icons, window names, balances (**Credits**, **Extra usage**, **Spend credits**, **Spend limit**) and the **Extra usage** enabled state. Each passes an allowlist, so an unrecognized plan, icon, name or detail is left out or replaced by a generic name. Other sources publish meters only. Account labels and emails, report IDs, stable account hashes and pin keys, custom labels, paths, tokens and raw errors are never published. Responses use `Cache-Control: no-store`.
+
+**Running agents.** Only while the web view is listening, Poolside also runs `paseo ls --global --background --json` and `paseo workspace ls --background --json` against the daemon home, once on start and every minute. It keeps and publishes only foreground (FG) and background (BG) counts per provider, with model and thinking names. Agent names, IDs, paths and workspaces are discarded after counting. A provider with more than one account shows a dash, because an agent does not say which account it uses. So does a sample older than three minutes.
+
+**Host check.** To block DNS rebinding, a request is answered only if its `Host` header is `127.0.0.1` or `localhost` (any port) and any `Origin` header matches it. Other requests get 403. A local port forward keeps working. A reverse proxy must send a loopback `Host` and needs its own authentication.
 
 ## Remove
 

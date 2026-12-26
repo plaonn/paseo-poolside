@@ -28,7 +28,7 @@ const COMMON_HEADERS: Readonly<Record<string, string>> = {
 };
 
 export const HTML_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 export const ASSET_CSP = "default-src 'none'; frame-ancestors 'none'";
 
 const HTML_BODY = Buffer.from(
@@ -43,8 +43,11 @@ const HTML_BODY = Buffer.from(
 </head>
 <body>
   <header class="web-head">
-    <h1>Poolside</h1>
-    <span id="updated"></span>
+    <div class="web-title">
+      <h1>Poolside</h1>
+      <span id="updated"></span>
+    </div>
+    <div id="controls" class="actions"></div>
   </header>
   <div id="meta" role="status">Loading…</div>
   <main id="app"></main>
@@ -59,6 +62,7 @@ const CSS_BODY = Buffer.from(dashboardCss("web"), "utf8");
 const JS_BODY = Buffer.from(dashboardScript("web"), "utf8");
 const NOT_FOUND_BODY = Buffer.from("Not Found\n", "utf8");
 const BAD_REQUEST_BODY = Buffer.from("Bad Request\n", "utf8");
+const FORBIDDEN_BODY = Buffer.from("Forbidden\n", "utf8");
 const METHOD_NOT_ALLOWED_BODY = Buffer.from("Method Not Allowed\n", "utf8");
 const UNAVAILABLE_JSON_BODY = Buffer.from('{"error":"unavailable"}\n', "utf8");
 
@@ -98,9 +102,35 @@ function parseRoute(rawUrl: string | undefined): string | null {
   return rawPath;
 }
 
+// A page on another site can point its own name at 127.0.0.1 (DNS rebinding) and
+// read this server as same-origin. Its Host header still carries that name. The
+// port is not checked, so a local port forward keeps working.
+const LOOPBACK_HOST = /^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/;
+
+function isLoopbackRequest(req: IncomingMessage) {
+  let hosts = 0;
+  for (let i = 0; i < req.rawHeaders.length; i += 2)
+    if (req.rawHeaders[i].toLowerCase() === "host") hosts++;
+  const host = req.headers.host?.toLowerCase();
+  if (hosts !== 1 || !host || !LOOPBACK_HOST.test(host)) return false;
+  const origin = req.headers.origin;
+  return origin === undefined || origin.toLowerCase() === `http://${host}`;
+}
+
 export function createWebRequestHandler(readUsage: () => PublicUsageDoc) {
   return function handleRequest(req: IncomingMessage, res: ServerResponse) {
     const method = req.method ?? "";
+    if (!isLoopbackRequest(req)) {
+      send(
+        res,
+        403,
+        FORBIDDEN_BODY,
+        "text/plain; charset=utf-8",
+        ASSET_CSP,
+        method === "HEAD",
+      );
+      return;
+    }
     if (method !== "GET" && method !== "HEAD") {
       send(
         res,

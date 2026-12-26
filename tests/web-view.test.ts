@@ -439,10 +439,22 @@ test("public /usage.json strict allowlist strips PII, IDs, hashes, plans, detail
   ] as const) {
     assert.doesNotMatch(
       body,
-      /postMessage|localStorage|sessionStorage|refreshButton|addPin|onpointerdown|relocate|localOrder|https?:\/\//i,
-      `${label} must not contain write controls, storage or external URLs`,
+      /postMessage|sessionStorage|indexedDB|document\.cookie|refreshButton|addPin|onpointerdown|relocate|localOrder|method:\s*["']|https?:\/\//i,
+      `${label} must not contain write controls or external URLs`,
     );
   }
+  // Browser storage holds only the view mode and card order, through one helper.
+  assert.deepEqual(jsRes.body.match(/localStorage\.\w+\([^)]*\)/g), [
+    "localStorage.getItem(key)",
+    "localStorage.setItem(key, value)",
+  ]);
+  assert.deepEqual(
+    [...jsRes.body.matchAll(/(?:remember|recall)\((\w+)/g)]
+      .map((m) => m[1])
+      .filter((name) => name !== "key")
+      .sort(),
+    ["MODE_KEY", "MODE_KEY", "ORDER_KEY", "ORDER_KEY"],
+  );
   assert.doesNotMatch(htmlRes.body, /<button|<form|<input|<style|<script[^>]*>[^<]/i);
 });
 
@@ -839,6 +851,12 @@ JSON
     error: null,
   });
 
+  const calls = () => readFileSync(cliLog, "utf8").trim().split("\n");
+  const usageCalls = () => calls().filter((c) => / usage /.test(c));
+  const activityCalls = () => calls().filter((c) => !/ usage /.test(c));
+  // While the web view is off, agents and workspaces are never listed.
+  assert.deepEqual(activityCalls(), []);
+
   // Enable web server on a free loopback port via settings update
   const port = await reserveFreePort();
   settingsMap.get("poolside-web")!.set({ enabled: true, port });
@@ -865,11 +883,19 @@ JSON
   const res2 = await httpFetch(port, "/usage.json");
   assert.equal(JSON.parse(res2.body).displayAs, "used");
 
-  // CLI was called exactly once (initial poll only, never by HTTP requests)
-  const loggedCalls = readFileSync(cliLog, "utf8").trim().split("\n");
-  assert.equal(loggedCalls.length, 1);
-  assert.match(loggedCalls[0], /usage ls --json$/);
-  assert.doesNotMatch(loggedCalls[0], /--refresh|inspect/);
+  // Usage was read exactly once (initial poll only, never by HTTP requests).
+  assert.equal(usageCalls().length, 1);
+  assert.match(usageCalls()[0], /usage ls --json$/);
+  // Listening takes one read-only activity sample; requests add none.
+  for (let i = 0; i < 80 && activityCalls().length < 2; i++)
+    await new Promise((r) => setTimeout(r, 25));
+  await httpFetch(port, "/usage.json");
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(activityCalls(), [
+    `ls --global --background --json --home ${dir}`,
+    `workspace ls --background --json --home ${dir}`,
+  ]);
+  assert.doesNotMatch(calls().join("\n"), /--refresh|inspect/);
 
   // Disposing the plugin closes the loopback HTTP server cleanly
   disposed = true;
@@ -1323,5 +1349,5 @@ echo '[]'
     await new Promise((r) => setTimeout(r, 25));
   }
   const loggedCalls = readFileSync(cliLog, "utf8").trim().split("\n");
-  assert.equal(loggedCalls.length, 1);
+  assert.equal(loggedCalls.filter((c) => / usage /.test(c)).length, 1);
 });

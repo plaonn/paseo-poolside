@@ -4,6 +4,7 @@ import { buildPublicUsage } from "./shared/public-view";
 import { readWebStatus, webSettings } from "./shared/web";
 import { openResets, resetScheduler } from "./server/reset";
 import { openOrder } from "./server/order";
+import { activitySampler } from "./server/activity";
 import { openHistory } from "./server/storage";
 import { createWebController } from "./server/web";
 import { homedir } from "node:os";
@@ -39,6 +40,15 @@ export default function contribute(server: PluginServerContext) {
     stop.signal,
     () => resets?.sampled(),
   );
+  // Read-only local daemon listings, taken only while the web view is listening.
+  const activity = activitySampler(async (args) => {
+    const { stdout } = await execCommand(
+      process.env.PASEO_CLI || "paseo",
+      [...args, "--home", home],
+      { timeout: 30000, maxBuffer: 8 * 1024 * 1024, signal: stop.signal },
+    );
+    return JSON.parse(stdout);
+  }, stop.signal);
   const value = (state: Awaited<ReturnType<typeof automatic.read>>) =>
     state.status === "ready" ? state.values.afterReset : undefined;
   resets = resetScheduler(
@@ -60,14 +70,24 @@ export default function contribute(server: PluginServerContext) {
     displayAs = state.status === "ready" ? state.values.displayAs : "remaining";
   };
   const web = createWebController(() =>
+    // The projection drops account labels; details pass only its allowlist.
     buildPublicUsage(
-      { ...usage.read(false), order: order.get() },
+      { ...usage.read(true), order: order.get() },
       displayAs,
       Date.now(),
+      activity.read(),
     ),
   );
+  const setWeb = async (
+    values: Parameters<typeof web.apply>[0],
+  ): ReturnType<typeof web.apply> => {
+    const status = await web.apply(values);
+    if (!status.listening) activity.clear();
+    else if (!activity.read()) void activity.poll();
+    return status;
+  };
   const applyWeb = (state: Awaited<ReturnType<typeof webConfig.read>>) =>
-    web.apply(state.status === "ready" ? state.values : null);
+    setWeb(state.status === "ready" ? state.values : null);
   const stopDisplayWatch = displayConfig.subscribe((state) => {
     sawDisplayEvent = true;
     applyDisplay(state);
@@ -87,7 +107,7 @@ export default function contribute(server: PluginServerContext) {
       if (!sawWebEvent && !stop.signal.aborted) return applyWeb(state);
     },
     () => {
-      if (!sawWebEvent && !stop.signal.aborted) return web.apply(null);
+      if (!sawWebEvent && !stop.signal.aborted) return setWeb(null);
     },
   );
 
@@ -105,15 +125,17 @@ export default function contribute(server: PluginServerContext) {
     await initialWeb;
     if (!retry) return web.ready();
     try {
-      const state = await webConfig.read();
-      return await web.apply(state.status === "ready" ? state.values : null);
+      return await applyWeb(await webConfig.read());
     } catch {
-      return await web.apply(null);
+      return await setWeb(null);
     }
   });
   void resets.reload();
   void usage.poll();
-  const timer = setInterval(() => void usage.poll(), 60000);
+  const timer = setInterval(() => {
+    void usage.poll();
+    if (web.status().listening) void activity.poll();
+  }, 60000);
   return async () => {
     clearInterval(timer);
     stopDisplayWatch();
