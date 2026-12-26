@@ -1,7 +1,8 @@
 import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
-import { display, pins, type DisplayAs } from "./shared/display";
+import { autoRefresh, display, pins, type DisplayAs } from "./shared/display";
 import { buildPublicUsage } from "./shared/public-view";
 import { readWebStatus, webSettings } from "./shared/web";
+import { openResets, resetScheduler } from "./server/reset";
 import { openOrder } from "./server/order";
 import { openHistory } from "./server/storage";
 import { createWebController } from "./server/web";
@@ -14,10 +15,12 @@ export default function contribute(server: PluginServerContext) {
   const displayConfig = server.registerSettings(display);
   server.registerSettings(pins);
   const webConfig = server.registerSettings(webSettings);
+  const automatic = server.registerSettings(autoRefresh);
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
   const dir = join(home, "plugin-data", "poolside");
   const { history, save } = openHistory(dir);
   const stop = new AbortController();
+  let resets: ReturnType<typeof resetScheduler> | undefined;
   const usage = sampler(
     history,
     save,
@@ -34,6 +37,18 @@ export default function contribute(server: PluginServerContext) {
       return JSON.parse(stdout);
     },
     stop.signal,
+    () => resets?.sampled(),
+  );
+  const value = (state: Awaited<ReturnType<typeof automatic.read>>) =>
+    state.status === "ready" ? state.values.afterReset : undefined;
+  resets = resetScheduler(
+    openResets(dir),
+    usage,
+    async () => value(await automatic.read()),
+    stop.signal,
+  );
+  const unsubscribe = automatic.subscribe((state) =>
+    resets.apply(value(state)),
   );
   const order = openOrder(dir);
   let displayAs: DisplayAs = "remaining";
@@ -96,12 +111,14 @@ export default function contribute(server: PluginServerContext) {
       return await web.apply(null);
     }
   });
+  void resets.reload();
   void usage.poll();
   const timer = setInterval(() => void usage.poll(), 60000);
   return async () => {
     clearInterval(timer);
     stopDisplayWatch();
     stopWebWatch();
+    unsubscribe();
     stop.abort();
     await web.close();
   };

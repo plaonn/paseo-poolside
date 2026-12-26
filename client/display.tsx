@@ -15,7 +15,7 @@ import {
   SettingsSection,
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
-import { display, type DisplayAs } from "../shared/display";
+import { autoRefresh, display, type DisplayAs } from "../shared/display";
 import { WebViewSettings } from "./web-settings";
 
 export const messages = defineTranslations({
@@ -32,6 +32,10 @@ export const messages = defineTranslations({
       sidebar: "Sidebar",
       inline: "One-line summary",
       pluginSettings: "Plugin settings",
+      refresh: "Refresh",
+      afterReset: "Refresh after a limit resets",
+      afterResetHint:
+        "Reads an account once, just after its 5-hour or weekly limit resets. Includes accounts that otherwise refresh only on request. Applies to this host.",
       loading: "Loading…",
       retry: "Retry",
       hint: "Show pools side by side when they fit. Applies to both sidebar entries on this host.",
@@ -48,6 +52,10 @@ export const messages = defineTranslations({
       sidebar: "사이드바",
       inline: "한 줄 요약",
       pluginSettings: "플러그인 설정",
+      refresh: "새로고침",
+      afterReset: "리셋 직후 자동 새로고침",
+      afterResetHint:
+        "5시간·주간 한도가 리셋된 직후 해당 계정을 한 번 조회합니다. 요청할 때만 갱신하던 계정도 포함합니다. 이 호스트에 적용됩니다.",
       loading: "불러오는 중…",
       retry: "다시 시도",
       hint: "공간이 있으면 여러 풀을 한 줄에 표시합니다. 이 호스트의 상·하단에 함께 적용됩니다.",
@@ -55,15 +63,12 @@ export const messages = defineTranslations({
   },
 });
 
-function DisplayFeedback({
-  settings,
-  label,
-}: {
-  settings: SettingsState<typeof display.schema>;
-  label: string;
-}) {
+function DisplayFeedback<
+  Schema extends typeof display.schema | typeof autoRefresh.schema,
+>({ settings, label }: { settings: SettingsState<Schema>; label: string }) {
   const { t } = useTranslation(messages);
-  if (settings.status === "loading") return <SettingsRow label={t("loading")} />;
+  if (settings.status === "loading")
+    return <SettingsRow label={t("loading")} />;
   return (
     <SettingsAction
       label={label}
@@ -71,6 +76,30 @@ function DisplayFeedback({
       actionLabel={t("retry")}
       onPress={() => void settings.reload()}
     />
+  );
+}
+
+function RefreshSettings() {
+  const settings = useSettings(autoRefresh);
+  const { t } = useTranslation(messages);
+  return (
+    <SettingsSection title={t("refresh")}>
+      <SettingsCard>
+        {settings.status !== "ready" || settings.saveError ? (
+          <DisplayFeedback settings={settings} label={t("afterReset")} />
+        ) : (
+          <SettingsSwitch
+            label={t("afterReset")}
+            hint={t("afterResetHint")}
+            value={settings.values.afterReset}
+            disabled={settings.saving}
+            onValueChange={(afterReset) =>
+              void settings.save({ afterReset }, settings.revision)
+            }
+          />
+        )}
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 
@@ -99,6 +128,7 @@ export function DisplaySettings() {
           )}
         </SettingsCard>
       </SettingsSection>
+      <RefreshSettings />
       <WebViewSettings />
     </>
   );

@@ -11,6 +11,7 @@ export function sampler(
   save: () => boolean,
   run: (args: string[]) => Promise<unknown>,
   signal: AbortSignal,
+  sampled: () => void = () => {},
 ) {
   let view: ViewData = {
     checked: null,
@@ -20,7 +21,8 @@ export function sampler(
   };
   let ids = new Map<string, string>();
   let polling: Promise<boolean> | undefined;
-  let manual = false;
+  let manual: Promise<boolean> | undefined;
+  let automatic: { target: string; result: Promise<boolean> } | undefined;
   async function sample(target?: string) {
     try {
       const single = target !== undefined && target !== "all";
@@ -65,6 +67,21 @@ export function sampler(
       return false;
     }
   }
+  async function measure(target?: string) {
+    const ok = await sample(target);
+    sampled();
+    return ok;
+  }
+  async function forced(target: string) {
+    const running = automatic;
+    if (polling) await polling;
+    if (running) {
+      const ok = await running.result;
+      // The same card was just read for its reset: that answers this request.
+      if (running.target === target) return ok;
+    }
+    return !signal.aborted && (await measure(target));
+  }
   return {
     read(detail = false): ViewData {
       return detail
@@ -75,21 +92,39 @@ export function sampler(
           };
     },
     poll() {
-      if (!manual && !polling && !signal.aborted)
-        polling = sample().finally(() => {
+      if (!manual && !polling && !signal.aborted) {
+        // Queue behind a reset read rather than losing this tick.
+        polling = (
+          automatic
+            ? automatic.result.then(() => !signal.aborted && measure())
+            : measure()
+        ).finally(() => {
           polling = undefined;
         });
+      }
       return polling;
     },
     async refresh(target: string) {
       if (manual || signal.aborted) return false;
-      manual = true;
-      try {
-        if (polling) await polling;
-        return !signal.aborted && (await sample(target));
-      } finally {
-        manual = false;
-      }
+      manual = forced(target).finally(() => {
+        manual = undefined;
+      });
+      return manual;
+    },
+    busy(): Promise<boolean> | undefined {
+      return manual ?? polling ?? automatic?.result;
+    },
+    // Reads one card after its reset. `claim` runs only once the sampler is idle
+    // and the read starts in the same turn, so no other read can slip between.
+    reset(claim: () => string | undefined) {
+      if (manual || polling || automatic || signal.aborted) return;
+      const target = claim();
+      if (!target) return;
+      const result = measure(target).finally(() => {
+        automatic = undefined;
+      });
+      automatic = { target, result };
+      return result;
     },
   };
 }
