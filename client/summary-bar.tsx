@@ -6,7 +6,7 @@ import {
   type PluginSidebarItemProps,
 } from "@getpaseo/plugin/client";
 import { changes } from "./changes";
-import { display, pins } from "../shared/display";
+import { autoRefresh, display, pins } from "../shared/display";
 import { readView, type ViewData } from "../shared/report";
 import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
@@ -36,6 +36,8 @@ export function SummaryBar({
   selected: boolean;
   onPress: () => void;
 }) {
+  // Warm the host's settings cache without delaying the sidebar or changing it.
+  useSettings(autoRefresh);
   const selection = useSettings(pins);
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
