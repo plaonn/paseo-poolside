@@ -807,6 +807,7 @@ JSON
         },
       };
     },
+    addHook: () => () => {},
     handle(contract: { name: string }, handler: (input: unknown) => unknown) {
       handlers.set(contract.name, handler);
     },
@@ -876,12 +877,15 @@ JSON
   // Usage was read exactly once (initial poll only, never by HTTP requests).
   assert.equal(usageCalls().length, 1);
   assert.match(usageCalls()[0], /usage ls --json$/);
-  // Listening adds no activity listing, and no lifecycle hook (the mock has
-  // none to register) while the activity setting is off.
+  // Activity is on by default, but HTTP is only a cached projection. Without
+  // an SDK hook/RPC it starts unknown and listening adds no CLI listing.
   await httpFetch(port, "/usage.json");
   await new Promise((r) => setTimeout(r, 100));
   assert.deepEqual(activityCalls(), []);
-  assert.equal("activity" in body1, false);
+  assert.deepEqual(body1.activity, { sampledAt: null });
+  settingsMap.get("poolside-activity")!.set({ enabled: false });
+  assert.equal("activity" in JSON.parse((await httpFetch(port, "/usage.json")).body), false);
+  assert.deepEqual(activityCalls(), []);
   assert.doesNotMatch(calls().join("\n"), /--refresh|inspect/);
 
   // Disposing the plugin closes the loopback HTTP server cleanly
@@ -1278,6 +1282,7 @@ echo '[]'
         subscribe: () => () => {},
       };
     },
+    addHook: () => () => {},
     handle(contract: { name: string }, handler: (input: unknown) => unknown) {
       handlers.set(contract.name, handler);
     },

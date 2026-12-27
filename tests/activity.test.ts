@@ -302,7 +302,13 @@ test("the plugin entry serves panel and web from one view and follows the activi
   const web = async () =>
     (await fetch(`http://127.0.0.1:${port}/usage.json`)).json() as any;
 
-  // Off (the default): no SDK calls, no hooks, nothing about activity.
+  // Default on does not block or fetch through readView; no SDK API exists
+  // until an activity RPC or hook runs.
+  assert.equal(panel().activity?.sampledAt, null);
+  assert.equal(hooks.size, 6);
+  assert.deepEqual(sdk.state.calls, []);
+  // Explicit off still disables all activity collection and display.
+  settings.get("poolside-activity")!({ enabled: false });
   assert.equal((await panel()).activity, undefined);
   assert.equal("activity" in (await web()), false);
   assert.equal(hooks.size, 0);

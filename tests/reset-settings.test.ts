@@ -103,7 +103,7 @@ test("the reset switch shows the stored choice and saves only itself", async () 
   }
 });
 
-test("the activity switch is off by default and saves only itself", async () => {
+test("the activity switch honors an explicitly off setting and saves only itself", async () => {
   const { DisplaySettings } = await loadScreen();
   ready("poolside-display", { inline: false, displayAs: "used" });
   ready("poolside-refresh", { afterReset: true });

@@ -29,7 +29,7 @@ export const activity = defineSettings({
   id: "poolside-activity",
   scope: "host",
   version: 1,
-  schema: z.object({ enabled: z.boolean().default(false) }),
+  schema: z.object({ enabled: z.boolean().default(true) }),
 });
 
 // Exceptions to the default selection (all windows, no balances).

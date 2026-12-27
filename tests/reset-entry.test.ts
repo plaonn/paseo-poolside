@@ -111,6 +111,7 @@ function load(values: Record<string, unknown> = {}) {
             }),
             subscribe: () => () => {},
           },
+    addHook: () => () => {},
     handle: (contract: { name: string }, handler: (input: unknown) => any) => {
       handlers.set(contract.name, handler);
     },
