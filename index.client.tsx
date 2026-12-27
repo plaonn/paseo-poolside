@@ -100,7 +100,6 @@ export default function contribute(client: PluginClientContext) {
 
     const headerActions = (
       <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-        <Icon icon={{ svg: POOLSIDE_LOGO_SVG }} size={22} />
         <HeaderIconButton
           icon="Settings"
           label={t("options")}
@@ -115,6 +114,7 @@ export default function contribute(client: PluginClientContext) {
           theme={theme}
           onPress={() => void refreshAll()}
         />
+        <Icon icon={{ svg: POOLSIDE_LOGO_SVG }} size={22} />
       </View>
     );
 
