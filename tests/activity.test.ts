@@ -14,7 +14,8 @@ import {
   type ActivityApi,
 } from "../server/activity";
 import { inCardOrder, project } from "../shared/project";
-import { readView, type ViewData } from "../shared/report";
+import { readView, refreshActivity, type ViewData } from "../shared/report";
+import { activityCatchUp } from "../client/activity-refresh";
 
 const tick = () => new Promise((r) => setImmediate(r));
 const agent = (provider: string, extra: object = {}) => ({
@@ -288,8 +289,10 @@ test("the plugin entry serves panel and web from one view and follows the activi
   });
 
   const sdk = fakeApi();
-  const panel = (api: ActivityApi = sdk.api): Promise<ViewData> =>
-    handlers.get(readView.name)!({ detail: true }, { paseo: api });
+  const panel = (): ViewData =>
+    handlers.get(readView.name)!({ detail: true }, {});
+  const refreshPanel = (api: ActivityApi = sdk.api): Promise<unknown> =>
+    handlers.get(refreshActivity.name)!({}, { paseo: api });
   while ((await panel()).checked === null)
     await new Promise((r) => setTimeout(r, 20));
 
@@ -342,7 +345,17 @@ test("the plugin entry serves panel and web from one view and follows the activi
     assert.deepEqual(published.activity, model.activity);
     return published;
   };
-  // The first panel read fills the snapshot both surfaces show.
+  // A usage read never waits for an optional held SDK read. The separate
+  // activity RPC owns its context until it finishes and updates both surfaces.
+  const held = fakeApi(true);
+  const pendingActivity = refreshPanel(held.api);
+  await tick();
+  assert.equal(held.state.calls.length, 1);
+  assert.equal(panel().activity?.sampledAt, null);
+  assert.equal(panel().cards.length, 2);
+  assert.equal((await web()).activity.sampledAt, null);
+  await held.release();
+  await pendingActivity;
   doc = await same();
   assert.deepEqual(
     doc.accounts.map((a: any) => a.running.fg),
@@ -382,12 +395,13 @@ test("the plugin entry serves panel and web from one view and follows the activi
   assert.equal(hooks.size, 0);
   assert.equal((await panel()).activity, undefined);
   assert.equal("activity" in (await web()), false);
+  await refreshPanel();
   assert.equal(sdk.state.calls.length, calls);
 
   // Turning it on again starts from unknown, then lists again.
   settings.get("poolside-activity")!({ enabled: true });
   assert.equal((await web()).activity.sampledAt, null);
-  await panel();
+  await refreshPanel();
   assert.ok(sdk.state.calls.length > calls);
 
   disposed = true;
@@ -401,4 +415,32 @@ test("saved order keeps unsaved cards after the saved ones", () => {
     inCardOrder(cards, ["c"]).map((c) => c.orderId),
     ["c", "a", "b"],
   );
+});
+
+test("client activity catch-up never gates a usage update and coalesces requests", async () => {
+  let calls = 0;
+  let release!: () => void;
+  const kick = activityCatchUp(() => {
+    calls++;
+    return new Promise<void>((resolve) => { release = resolve; });
+  });
+  const off = { checked: null, failed: false, storageError: false, cards: [] };
+  const on = { ...off, activity: { sampledAt: null, providers: {} } };
+  assert.equal(kick(off), undefined);
+  await tick();
+  assert.equal(calls, 0);
+  assert.equal(kick(on), undefined);
+  await tick();
+  assert.equal(calls, 1);
+  kick(on);
+  kick(off);
+  await tick();
+  assert.equal(calls, 1);
+  release();
+  await tick();
+  kick(on);
+  await tick();
+  assert.equal(calls, 2);
+  release();
+  await tick();
 });

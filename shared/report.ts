@@ -93,6 +93,13 @@ export const readView = defineRpc({
   input: z.object({ detail: z.boolean().optional() }),
   output: view,
 });
+// Optional activity refresh has its own short-lived SDK context. It must not
+// delay the ordinary usage view, which always reads the shared cached state.
+export const refreshActivity = defineRpc({
+  name: "poolside.activity-refresh",
+  input: z.object({}),
+  output: z.object({}),
+});
 export const FIVE = 18000,
   WEEK = 604800,
   FRESH = 1200000,

@@ -20,7 +20,7 @@ import { createWebController } from "./server/web";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { sampler } from "./server/sampler";
-import { readView, saveOrder, refreshUsage } from "./shared/report";
+import { readView, saveOrder, refreshUsage, refreshActivity } from "./shared/report";
 
 // Lifecycle changes that can move a running FG/BG count.
 const ACTIVITY_HOOKS = [
@@ -152,12 +152,13 @@ export default function contribute(server: PluginServerContext) {
     },
   );
 
-  server.handle(readView, ({ detail }, context) =>
-    // Off: answer from memory without waiting on anything.
-    activity.read()
-      ? activity.catchUp(() => context.paseo).then(() => view(detail))
-      : view(detail),
-  );
+  // Usage always answers from memory, even when an activity listing is held.
+  server.handle(readView, ({ detail }) => view(detail));
+  server.handle(refreshActivity, async (_input, context) => {
+    // The SDK belongs to this RPC; never keep it after returning.
+    await activity.catchUp(() => context.paseo);
+    return {};
+  });
   server.handle(refreshUsage, async ({ target }) => ({
     ok: await usage.refresh(target),
   }));
