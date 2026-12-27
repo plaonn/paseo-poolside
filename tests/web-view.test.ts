@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { URL } from "node:url";
 import type {
   PluginServerContext,
   PluginSettings,
@@ -24,6 +25,8 @@ import {
 } from "../server/web";
 import { project } from "../shared/project";
 import { buildPublicUsage } from "../shared/public-view";
+import { POOLSIDE_LOGO_SVG, POOLSIDE_LOGO_URI } from "../shared/brand";
+import { findSvgIconProblem } from "@getpaseo/plugin";
 import { FIVE, FRESH, WEEK, type ViewData } from "../shared/report";
 import {
   DEFAULT_WEB_PORT,
@@ -488,6 +491,10 @@ test("HTTP server enforces loopback bind, headers, CSP, no-store, allowed method
   assert.equal(home.status, 200);
   assert.equal(home.headers["content-type"], "text/html; charset=utf-8");
   assertCommonHeaders(home.headers, HTML_CSP);
+  assert.equal(POOLSIDE_LOGO_SVG, readFileSync(new URL("../assets/icon.svg", import.meta.url), "utf8"));
+  assert.equal(findSvgIconProblem(POOLSIDE_LOGO_SVG), null);
+  assert.ok(home.body.includes(`src="${POOLSIDE_LOGO_URI}"`));
+  assert.doesNotMatch(home.body, /id="updated"/);
 
   const json = await httpFetch(srv.port, "/usage.json?ts=123");
   assert.equal(json.status, 200);
@@ -1019,7 +1026,6 @@ test("read-only web script renders waiting, live remaining/used, aged, stale and
     all(root).filter((n) => n.className.split(/\s+/).includes(cls));
 
   const meta = make("div");
-  const updated = make("span");
   const app = make("main");
   const timers: Array<() => void> = [];
   let currentNow = now;
@@ -1040,7 +1046,6 @@ test("read-only web script renders waiting, live remaining/used, aged, stale and
       createElement: make,
       getElementById(id: string) {
         if (id === "meta") return meta;
-        if (id === "updated") return updated;
         if (id === "app") return app;
         return all(app).find((n) => n.id === id) ?? null;
       },
@@ -1108,6 +1113,7 @@ test("read-only web script renders waiting, live remaining/used, aged, stale and
   assert.equal(all(app).filter((n) => n.tag === "button").length, 0);
   assert.equal(byClass(app, "account").length, 0);
   assert.equal(byClass(app, "plan").length, 0);
+  assert.equal(byClass(app, "card-updated").length, 1);
 
   // Clicking a meter opens detail popup; Escape closes it cleanly
   const hit = byClass(app, "pool-hit")[1];

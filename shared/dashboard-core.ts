@@ -235,14 +235,9 @@ const WEB_CSS = String.raw`  .web-head {
     font-weight: 600;
     letter-spacing: -0.01em;
   }
-  #updated {
-    font-size: 12px;
-    color: var(--dim);
-    font-variant-numeric: tabular-nums;
-  }
-  #updated:empty { display: none; }
   .web-head { flex-wrap: wrap; }
-  .web-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }`;
+  .web-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .web-logo { display: block; flex: none; }`;
 
 export function dashboardCss(mode: "frame" | "web"): string {
   return COMMON_CSS + "\n" + (mode === "frame" ? FRAME_CSS : WEB_CSS);
@@ -1279,21 +1274,6 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
   lastDoc = doc;
   const now = Date.now();
   document.getElementById("meta").textContent = doc.failed ? T.loadErr : "";
-  ${
-    readOnly
-      ? `const updatedEl = document.getElementById("updated");
-  if (updatedEl) {
-    const ts = Date.parse(doc.updatedAt || "");
-    if (Number.isFinite(ts)) {
-      updatedEl.textContent = T.updated(ago(now - ts));
-      updatedEl.title = T.updated(fmtUpdatedTooltip(doc.updatedAt, now, T) || "");
-    } else {
-      updatedEl.textContent = "";
-      updatedEl.title = "";
-    }
-  }`
-      : ""
-  }
   const app = document.getElementById("app");
   app.replaceChildren();
   const list = doc.accounts || [];

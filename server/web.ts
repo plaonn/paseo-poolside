@@ -6,6 +6,7 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dashboardCss, dashboardScript } from "../shared/dashboard-core";
+import { POOLSIDE_LOGO_URI } from "../shared/brand";
 import type { PublicUsageDoc } from "../shared/public-view";
 import {
   WEB_HOST,
@@ -44,8 +45,8 @@ const HTML_BODY = Buffer.from(
 <body>
   <header class="web-head">
     <div class="web-title">
+      <img class="web-logo" src="${POOLSIDE_LOGO_URI}" width="24" height="24" alt="">
       <h1>Poolside</h1>
-      <span id="updated"></span>
     </div>
   </header>
   <div id="meta" role="status">Loading…</div>

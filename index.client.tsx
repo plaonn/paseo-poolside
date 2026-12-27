@@ -12,6 +12,7 @@ import { Panel } from "./client/panel";
 import { SummaryBar } from "./client/summary-bar";
 import { changes } from "./client/changes";
 import { refreshUsage } from "./shared/report";
+import { POOLSIDE_LOGO_SVG } from "./shared/brand";
 
 function HeaderIconButton({
   icon,
@@ -99,6 +100,7 @@ export default function contribute(client: PluginClientContext) {
 
     const headerActions = (
       <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+        <Icon icon={{ svg: POOLSIDE_LOGO_SVG }} size={22} />
         <HeaderIconButton
           icon="Settings"
           label={t("options")}
