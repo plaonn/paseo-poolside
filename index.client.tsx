@@ -53,7 +53,7 @@ function HeaderIconButton({
     >
       <Icon
         name={icon}
-        size={15}
+        size={18}
         color={active ? c.foreground : c.foregroundMuted}
       />
     </Pressable>
@@ -99,7 +99,7 @@ export default function contribute(client: PluginClientContext) {
     }
 
     const headerActions = (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
         <HeaderIconButton
           icon="Settings"
           label={t("options")}
@@ -114,7 +114,9 @@ export default function contribute(client: PluginClientContext) {
           theme={theme}
           onPress={() => void refreshAll()}
         />
-        <Icon icon={{ svg: POOLSIDE_LOGO_SVG }} size={22} />
+        <View style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center" }}>
+          <Icon icon={{ svg: POOLSIDE_LOGO_SVG }} size={20} />
+        </View>
       </View>
     );
 
