@@ -114,8 +114,8 @@ export default function contribute(client: PluginClientContext) {
           theme={theme}
           onPress={() => void refreshAll()}
         />
-        {/* Preserve the leading spacing; offset most of the host modal title gap. */}
-        <View style={{ width: 24, height: 28, alignItems: "flex-end", justifyContent: "center", marginEnd: -6 }}>
+        {/* Preserve the leading spacing; keep the host modal title gap about half the button glyph gap. */}
+        <View style={{ width: 24, height: 28, alignItems: "flex-end", justifyContent: "center", marginEnd: -1 }}>
           <Icon icon={{ svg: POOLSIDE_LOGO_SVG }} size={20} />
         </View>
       </View>
