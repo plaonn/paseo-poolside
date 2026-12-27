@@ -1,7 +1,7 @@
 // The settings screen against stand-ins for the host's hooks and components.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import { registerStubs } from "./helpers/register-stubs";
 
 type Element = { type: unknown; props: Record<string, any> };
 const saved: [unknown, string][] = [];
@@ -27,28 +27,16 @@ const stubs: Record<string, string> = {
   "react-native": `export const Pressable = "Pressable", Text = "Text", View = "View";`,
   "./web-settings": `export const WebViewSettings = "WebViewSettings";`,
 };
-async function loadScreen() {
-  // Load real dependencies first: Node 22 sync hooks cannot pass CommonJS on.
-  await import("react");
-  await import("react/jsx-runtime");
-  await import("../shared/display");
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      return specifier in stubs
-        ? { url: "stub:" + specifier, shortCircuit: true }
-        : next(specifier, context);
-    },
-    load(url, context, next) {
-      return url.startsWith("stub:")
-        ? { format: "module", source: stubs[url.slice(5)], shortCircuit: true }
-        : next(url, context);
-    },
-  });
-  try {
+let screen: Promise<typeof import("../client/display")> | undefined;
+function loadScreen() {
+  return screen ??= (async () => {
+    // Load real dependencies before installing the test-file-local stubs.
+    await import("react");
+    await import("react/jsx-runtime");
+    await import("../shared/display");
+    registerStubs(stubs);
     return await import("../client/display");
-  } finally {
-    hooks.deregister();
-  }
+  })();
 }
 
 function find(node: any, type: string): Element[] {
