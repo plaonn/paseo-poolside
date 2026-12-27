@@ -47,7 +47,6 @@ const HTML_BODY = Buffer.from(
       <h1>Poolside</h1>
       <span id="updated"></span>
     </div>
-    <div id="controls" class="actions"></div>
   </header>
   <div id="meta" role="status">Loading…</div>
   <main id="app"></main>

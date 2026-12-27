@@ -1,3 +1,4 @@
+import type { ViewData } from "../shared/report";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -93,15 +94,46 @@ test("keep reported names and text but remove unsafe icons, secrets and duplicat
     { label: "Discount", value: "3%" },
   ]);
 });
-test("frame has no activity chips, sample captions, direct fetch or browser persistence", () => {
+test("frame has no sample captions, direct fetch or browser persistence", () => {
   assert.doesNotMatch(
     dashboard,
-    /act-chip|act-run-|runningFg|runningDetails|FG |BG |samples|localStorage|fetch\(/,
+    /runningFg|runningDetails|samples|localStorage|fetch\(/,
   );
   assert.match(dashboard, /function activityMeter/);
   assert.match(dashboard, /function poolDetails/);
   assert.match(dashboard, /key === "Enter"/);
   assert.deepEqual(project(collect([], {}, now))?.accounts, []);
+});
+
+test("frame shows the host's running counts with the web view's chip", () => {
+  const at = Date.UTC(2035, 1, 1);
+  const data = collect(
+    [
+      {
+        id: "claude:chip",
+        sourceId: "claude",
+        sourceLabel: "Claude",
+        successfulAt: new Date(at).toISOString(),
+        report: { status: "available", windows: [] },
+      },
+    ],
+    {},
+    at,
+  );
+  const frame = runScript("en-US", at);
+  const chips = (activity?: ViewData["activity"]) => {
+    frame.send({
+      type: "poolside",
+      doc: project({ ...data, activity }, [], at),
+    });
+    return byClass(frame.app, "act-chip").map((n) => n.textContent);
+  };
+  const running = { fg: 2, bg: 1, details: [] };
+  assert.deepEqual(chips({ sampledAt: at, providers: { claude: running } }), [
+    "FG 2 · BG 1",
+  ]);
+  assert.deepEqual(chips({ sampledAt: null, providers: {} }), ["FG/BG —"]);
+  assert.deepEqual(chips(), []);
 });
 
 test("Escape dismisses an expanded meter before closing the usage dialog", () => {

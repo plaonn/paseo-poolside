@@ -15,7 +15,12 @@ import {
   SettingsSection,
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
-import { autoRefresh, display, type DisplayAs } from "../shared/display";
+import {
+  activity,
+  autoRefresh,
+  display,
+  type DisplayAs,
+} from "../shared/display";
 import { WebViewSettings } from "./web-settings";
 
 export const messages = defineTranslations({
@@ -36,6 +41,10 @@ export const messages = defineTranslations({
       afterReset: "Refresh after a limit resets",
       afterResetHint:
         "Reads an account once, just after its 5-hour or weekly limit resets. Includes accounts that otherwise refresh only on request. Applies to this host.",
+      activity: "Activity",
+      running: "Running agent counts",
+      runningHint:
+        "Shows running foreground (FG) and background (BG) agents per provider here and in the web view. Applies to this host.",
       loading: "Loading…",
       retry: "Retry",
       hint: "Show pools side by side when they fit. Applies to both sidebar entries on this host.",
@@ -56,6 +65,10 @@ export const messages = defineTranslations({
       afterReset: "리셋 직후 자동 새로고침",
       afterResetHint:
         "5시간·주간 한도가 리셋된 직후 해당 계정을 한 번 조회합니다. 요청할 때만 갱신하던 계정도 포함합니다. 이 호스트에 적용됩니다.",
+      activity: "활동",
+      running: "실행 중인 에이전트 수",
+      runningHint:
+        "제공자별 실행 중인 FG·BG 에이전트 수를 이 화면과 웹 보기에 표시합니다. 이 호스트에 적용됩니다.",
       loading: "불러오는 중…",
       retry: "다시 시도",
       hint: "공간이 있으면 여러 풀을 한 줄에 표시합니다. 이 호스트의 상·하단에 함께 적용됩니다.",
@@ -64,7 +77,8 @@ export const messages = defineTranslations({
 });
 
 function DisplayFeedback<
-  Schema extends typeof display.schema | typeof autoRefresh.schema,
+  Schema extends
+    typeof display.schema | typeof autoRefresh.schema | typeof activity.schema,
 >({ settings, label }: { settings: SettingsState<Schema>; label: string }) {
   const { t } = useTranslation(messages);
   if (settings.status === "loading")
@@ -103,6 +117,30 @@ function RefreshSettings() {
   );
 }
 
+function ActivitySettings() {
+  const settings = useSettings(activity);
+  const { t } = useTranslation(messages);
+  return (
+    <SettingsSection title={t("activity")}>
+      <SettingsCard>
+        {settings.status !== "ready" || settings.saveError ? (
+          <DisplayFeedback settings={settings} label={t("running")} />
+        ) : (
+          <SettingsSwitch
+            label={t("running")}
+            hint={t("runningHint")}
+            value={settings.values.enabled}
+            disabled={settings.saving}
+            onValueChange={(enabled) =>
+              void settings.save({ enabled }, settings.revision)
+            }
+          />
+        )}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
 export function DisplaySettings() {
   const settings = useSettings(display);
   const { t } = useTranslation(messages);
@@ -129,6 +167,7 @@ export function DisplaySettings() {
         </SettingsCard>
       </SettingsSection>
       <RefreshSettings />
+      <ActivitySettings />
       <WebViewSettings />
     </>
   );

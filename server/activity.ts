@@ -1,53 +1,66 @@
-// Running foreground/background agent counts for the loopback web view, adapted
-// from paseo-usage-dashboard collector/collect.py (MIT, see NOTICE). Only the
-// aggregate below is kept in memory; names, IDs, paths and workspaces are
-// discarded as soon as a listing has been counted.
-import type { ActivitySnapshot, Running, RunningDetail } from "../shared/activity";
+// Running foreground/background agent counts, adapted from
+// paseo-usage-dashboard collector/collect.py (MIT, see NOTICE). Only the
+// aggregate is kept in memory; names, IDs, paths and workspaces are discarded as
+// soon as a listing has been counted.
+//
+// There is no timer. Listings run through the SDK API of the lifecycle hook or
+// plugin RPC that asked for them, and finish before that call returns: the API
+// is never kept, and no subscription is opened.
+import type { PaseoApi } from "@getpaseo/client";
+import type {
+  ActivitySnapshot,
+  Running,
+  RunningDetail,
+} from "../shared/activity";
 import { publicModel, publicThinking } from "../shared/public-labels";
+
+export const ACTIVITY_REREAD_MS = 60000;
+const PAGE = 200;
+const MAX_PAGES = 25;
+
+export type ActivityApi = Pick<PaseoApi, "agents" | "workspaces">;
 
 type Json = Record<string, unknown>;
 const record = (v: unknown): v is Json => typeof v === "object" && v !== null;
+const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
+// `agents` and `workspaces` are SDK snapshots. The wire carries an agent's and a
+// workspace's `background` only when set.
 export function countRunning(
-  agents: unknown,
-  workspaces: unknown,
-): Map<string, Running | null> {
-  if (!Array.isArray(agents) || !Array.isArray(workspaces))
-    throw new Error("Invalid activity list");
+  agents: unknown[],
+  workspaces: unknown[],
+): Record<string, Running | null> {
   const background = new Map<string, boolean>();
   for (const w of workspaces) {
-    if (
-      record(w) &&
-      typeof w.workspaceId === "string" &&
-      typeof w.background === "boolean"
-    )
-      background.set(w.workspaceId, w.background);
+    if (record(w) && typeof w.id === "string")
+      background.set(w.id, w.background === true);
   }
   const found = new Map<string, Map<string, RunningDetail>>();
   const unknown = new Set<string>();
   for (const agent of agents) {
     if (!record(agent) || agent.status !== "running") continue;
-    const raw = String(agent.provider ?? "").trim();
-    const slash = raw.indexOf("/");
-    const provider = slash < 0 ? raw : raw.slice(0, slash);
+    const provider = text(agent.provider);
     // BG if either the agent or its workspace says so; FG only if both say no.
-    const workspace =
-      typeof agent.workspaceId === "string"
-        ? background.get(agent.workspaceId)
-        : undefined;
     const bg =
       agent.background === true
         ? true
-        : agent.background === false
-          ? workspace
+        : typeof agent.workspaceId === "string"
+          ? background.get(agent.workspaceId)
           : undefined;
     if (bg === undefined) {
       unknown.add(provider);
       continue;
     }
     const kind = bg ? "bg" : "fg";
-    const model = slash < 0 ? undefined : publicModel(raw.slice(slash + 1));
-    const thinking = publicThinking(agent.thinking);
+    // The same model and thinking the CLI listing shows.
+    const runtime = record(agent.runtimeInfo)
+      ? text(agent.runtimeInfo.model)
+      : "";
+    const configured = text(agent.model);
+    const model = publicModel(
+      runtime || (configured.toLowerCase() === "default" ? "" : configured),
+    );
+    const thinking = publicThinking(agent.effectiveThinkingOptionId ?? "auto");
     const bucket = found.get(provider) ?? new Map<string, RunningDetail>();
     found.set(provider, bucket);
     const key = JSON.stringify([kind, model, thinking]);
@@ -74,46 +87,117 @@ export function countRunning(
     result.set(provider, { fg: total("fg"), bg: total("bg"), details });
   }
   for (const provider of unknown) result.set(provider, null);
-  return result;
+  return Object.fromEntries(result);
 }
 
-export function activitySampler(
-  run: (args: string[]) => Promise<unknown>,
-  signal: AbortSignal,
-) {
+type Page<T> = {
+  entries: T[];
+  pageInfo: { nextCursor: string | null; hasMore: boolean };
+};
+
+async function all<T>(
+  read: (page: { limit: number; cursor?: string }) => Promise<Page<T>>,
+  wanted: () => boolean,
+): Promise<T[]> {
+  const entries: T[] = [];
+  let cursor: string | undefined;
+  for (let n = 0; n < MAX_PAGES; n++) {
+    if (!wanted()) throw new Error("Activity listing abandoned");
+    const result = await read({ limit: PAGE, ...(cursor && { cursor }) });
+    entries.push(...result.entries);
+    if (!result.pageInfo.hasMore || !result.pageInfo.nextCursor) return entries;
+    cursor = result.pageInfo.nextCursor;
+  }
+  // A partial list would undercount.
+  throw new Error("Activity listing too long");
+}
+
+async function list(api: ActivityApi, wanted: () => boolean) {
+  const agents = await all(
+    (page) =>
+      api.agents.list({
+        filter: { includeBackground: true, statuses: ["running"] },
+        page,
+      }),
+    wanted,
+  );
+  const workspaces = agents.length
+    ? await all(
+        (page) =>
+          api.workspaces.list({ filter: { includeBackground: true }, page }),
+        wanted,
+      )
+    : [];
+  return countRunning(
+    agents.map((entry) => entry.agent),
+    workspaces,
+  );
+}
+
+export function activityTracker(signal: AbortSignal, now = Date.now) {
+  let enabled = false;
   let snapshot: ActivitySnapshot | null = null;
-  let polling: Promise<void> | undefined;
+  // Bumped on every on/off switch, so a late listing is dropped.
   let generation = 0;
-  async function sample(started: number) {
+  // Changes asked about, and the newest one a finished listing covers.
+  let asked = 0;
+  let covered = 0;
+  let attemptedAt: number | null = null;
+  let running: Promise<void> | undefined;
+  const live = () => enabled && !signal.aborted;
+
+  async function sample(api: ActivityApi, cancel?: AbortSignal) {
+    const started = generation;
+    const covers = asked;
+    const wanted = () => live() && started === generation && !cancel?.aborted;
+    attemptedAt = now();
     try {
-      const agents = await run(["ls", "--global", "--background", "--json"]);
-      const workspaces = await run([
-        "workspace",
-        "ls",
-        "--background",
-        "--json",
-      ]);
-      if (signal.aborted || started !== generation) return;
-      snapshot = {
-        sampledAt: Date.now(),
-        providers: countRunning(agents, workspaces),
-      };
+      const providers = await list(api, wanted);
+      if (!wanted()) return;
+      snapshot = { sampledAt: now(), providers };
+      covered = covers;
     } catch {
-      // The previous sample stays until it ages out.
+      // Something changed or a read is due: an older count can't be trusted.
+      if (wanted()) snapshot = null;
     }
   }
+
+  // Something changed. The caller's listing starts after the change, or one that
+  // already did is shared.
+  async function refresh(api: ActivityApi, cancel?: AbortSignal) {
+    if (!live()) return;
+    const ticket = ++asked;
+    while (running) await running;
+    if (covered >= ticket || !live() || cancel?.aborted) return;
+    running = sample(api, cancel).finally(() => {
+      running = undefined;
+    });
+    await running;
+  }
+
   return {
-    read: () => snapshot,
-    poll(): Promise<void> {
-      if (signal.aborted) return Promise.resolve();
-      polling ??= sample(generation).finally(() => {
-        polling = undefined;
-      });
-      return polling;
+    refresh,
+    // A plugin client is reading. Fills the first snapshot and picks up changes
+    // no hook announces, such as a workspace moved between FG and BG.
+    async catchUp(api: () => ActivityApi) {
+      while (running) await running;
+      if (
+        live() &&
+        (attemptedAt === null || now() - attemptedAt >= ACTIVITY_REREAD_MS)
+      )
+        await refresh(api());
     },
-    clear() {
+    configure(on: boolean) {
+      if (on === enabled) return;
+      enabled = on;
       generation++;
       snapshot = null;
+      attemptedAt = null;
+    },
+    // undefined: the setting is off.
+    read(): ActivitySnapshot | undefined {
+      if (!enabled) return undefined;
+      return snapshot ?? { sampledAt: null, providers: {} };
     },
   };
 }

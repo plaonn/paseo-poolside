@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { activitySnapshot } from "./activity";
 
 export const scale = z.object({
   size: z.number(),
@@ -48,6 +49,8 @@ export const saveOrder = defineRpc({
 });
 const view = z.object({
   order: orderSchema.optional(),
+  // Absent while the activity setting is off.
+  activity: activitySnapshot.optional(),
   checked: z.number().nullable(),
   failed: z.boolean(),
   storageError: z.boolean(),

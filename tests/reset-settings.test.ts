@@ -76,6 +76,7 @@ test("the reset switch shows the stored choice and saves only itself", async () 
   const { DisplaySettings } = await loadScreen();
   ready("poolside-display", { inline: false, displayAs: "used" });
   ready("poolside-refresh", { afterReset: true });
+  ready("poolside-activity", { enabled: false });
   const toggle = () =>
     find(DisplaySettings(), "SettingsSwitch").find(
       (e) => e.props.label === "Refresh after a limit resets",
@@ -97,6 +98,21 @@ test("the reset switch shows the stored choice and saves only itself", async () 
   ]) {
     settings["poolside-refresh"] = state;
     assert.equal(toggle(), undefined);
-    assert.equal(find(DisplaySettings(), "SettingsSwitch").length, 1);
+    // Only the sidebar and activity switches remain.
+    assert.equal(find(DisplaySettings(), "SettingsSwitch").length, 2);
   }
+});
+
+test("the activity switch is off by default and saves only itself", async () => {
+  const { DisplaySettings } = await loadScreen();
+  ready("poolside-display", { inline: false, displayAs: "used" });
+  ready("poolside-refresh", { afterReset: true });
+  ready("poolside-activity", { enabled: false });
+  saved.length = 0;
+  const toggle = find(DisplaySettings(), "SettingsSwitch").find(
+    (e) => e.props.label === "Running agent counts",
+  )!;
+  assert.equal(toggle.props.value, false);
+  toggle.props.onValueChange(true);
+  assert.deepEqual(saved, [[{ enabled: true }, "poolside-activity-1"]]);
 });

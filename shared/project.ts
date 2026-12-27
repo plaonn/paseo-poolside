@@ -1,3 +1,4 @@
+import { KNOWN_SOURCES } from "./public-labels";
 import { WEEK, SKEW, fresh, type Meter, type ViewData } from "./report";
 
 export const iso = (t: number | null | undefined) =>
@@ -43,19 +44,19 @@ export function buildRuler(
   };
 }
 
-// Translate only the already sanitized host snapshot. The frame cannot query the daemon.
-export function project(
+// The one view model: the panel renders it, and the web view publishes an
+// anonymized copy (shared/public-view.ts). Accounts are in sampler order here.
+export function projectAccounts(
   data: ViewData,
-  overrides: string[] = [],
-  now = data.checked ?? Date.now(),
+  overrides: string[],
+  now: number,
 ) {
   const exceptions = new Set(overrides);
-  if (data.checked === null) return null;
   const expired = (reset: number | null | undefined) =>
     reset != null && reset <= now;
   const counts = new Map<string, number>();
-  const rank = new Map(data.order?.map((id, i) => [id, i]));
-  const accounts = data.cards.map((card) => {
+  const activity = data.activity;
+  return data.cards.map((card) => {
     const source = card.source ?? card.title;
     const n = (counts.get(source) ?? 0) + 1;
     counts.set(source, n);
@@ -69,6 +70,16 @@ export function project(
         ? iso(card.observed)
         : null;
     const canEstimate = current && fresh(card.observed, now);
+
+    // Agents name a provider, not a login: two accounts cannot be told apart.
+    const running =
+      !activity || !KNOWN_SOURCES.has(source)
+        ? undefined
+        : activity.sampledAt === null || multiple
+          ? null
+          : Object.hasOwn(activity.providers, source)
+            ? activity.providers[source]
+            : { fg: 0, bg: 0, details: [] };
 
     const windows = card.meters.map((m) => {
       const passed = expired(m.reset);
@@ -88,15 +99,16 @@ export function project(
     });
     const rulers = card.meters
       .filter((m) => m.seconds === WEEK)
-      .map((m) =>
-        buildRuler(
+      .map((m) => {
+        const five = windows.find((w) => w.id === m.paired);
+        return buildRuler(
           m,
           m.id,
-          m.paired,
+          five?.id,
           expired(m.reset),
-          canEstimate && windows.some((w) => w.id === m.paired && !w.expired),
-        ),
-      );
+          canEstimate && !!five && !five.expired,
+        );
+      });
     return {
       source,
       key: n === 1 ? source : source + "#" + n,
@@ -129,14 +141,39 @@ export function project(
         };
       }),
       details: card.details,
+      ...(running !== undefined && { running }),
     };
   });
+}
+
+// The saved card order; unsaved cards keep sampler order after the saved ones.
+export function inCardOrder<T extends { orderId?: string }>(
+  accounts: T[],
+  order: string[] | undefined,
+): T[] {
+  const rank = new Map(order?.map((id, i) => [id, i]));
+  return [...accounts].sort(
+    (a, b) =>
+      (rank.get(a.orderId ?? "") ?? rank.size) -
+      (rank.get(b.orderId ?? "") ?? rank.size),
+  );
+}
+
+// Translate only the already sanitized host snapshot. The frame cannot query the daemon.
+export function project(
+  data: ViewData,
+  overrides: string[] = [],
+  now = data.checked ?? Date.now(),
+) {
+  if (data.checked === null) return null;
   return {
     failed: data.failed,
-    accounts: accounts.sort(
-      (a, b) =>
-        (rank.get(a.orderId ?? "") ?? rank.size) -
-        (rank.get(b.orderId ?? "") ?? rank.size),
+    accounts: inCardOrder(
+      projectAccounts(data, overrides, now),
+      data.order,
     ),
+    ...(data.activity && {
+      activity: { sampledAt: iso(data.activity.sampledAt) },
+    }),
   };
 }

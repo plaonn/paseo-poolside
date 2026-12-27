@@ -80,7 +80,15 @@ export function Panel({
         if (!disposed && request === revision.current) setSnapshot(() => data);
       } catch {
         if (!disposed && request === revision.current) {
-          setSnapshot((prev) => prev && { ...prev, failed: true });
+          setSnapshot(
+            (prev) =>
+              prev && {
+                ...prev,
+                failed: true,
+                // Counts from before a failed read are not current.
+                activity: prev.activity && { sampledAt: null, providers: {} },
+              },
+          );
           post({ failed: true });
         }
       }

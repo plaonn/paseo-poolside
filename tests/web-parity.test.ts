@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { connect } from "node:net";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { activitySampler, countRunning } from "../server/activity";
+import { countRunning } from "../server/activity";
 import { collect } from "../server/collect";
 import { startWebServer } from "../server/web";
-import { ACTIVITY_FRESH_MS } from "../shared/activity";
+import type { ActivitySnapshot } from "../shared/activity";
 import { dashboardScript } from "../shared/dashboard-core";
 import {
   publicIcon,
@@ -78,20 +78,21 @@ const codex = (n: number) => ({
   },
 });
 
-const agent = (provider: string, extra: object = {}) => ({
-  status: "running",
-  provider,
-  thinking: "high",
-  background: false,
-  workspaceId: "front",
-  name: "secret task title",
-  cwd: "/Users/person/secret",
-  ...extra,
-});
-const workspaces = [
-  { workspaceId: "front", background: false },
-  { workspaceId: "back", background: true },
-];
+// SDK agent and workspace snapshots: `background` is only set when true.
+const agent = (name: string, extra: object = {}) => {
+  const [provider, model] = name.split("/");
+  return {
+    status: "running",
+    provider,
+    model: model ?? null,
+    effectiveThinkingOptionId: "high",
+    workspaceId: "front",
+    title: "secret task title",
+    cwd: "/Users/person/secret",
+    ...extra,
+  };
+};
+const workspaces = [{ id: "front" }, { id: "back", background: true }];
 
 test("published names, plans, icons, balances and details pass only their allowlists", () => {
   const doc = buildPublicUsage(
@@ -178,7 +179,7 @@ test("running agents are counted by the dashboard's FG/BG rules and nothing else
     ],
     workspaces,
   );
-  assert.deepEqual(providers.get("claude"), {
+  assert.deepEqual(providers.claude, {
     fg: 2,
     bg: 2,
     details: [
@@ -188,51 +189,59 @@ test("running agents are counted by the dashboard's FG/BG rules and nothing else
     ],
   });
   // One unclassifiable agent makes that provider unavailable, not undercounted.
-  assert.equal(providers.get("codex"), null);
+  assert.equal(providers.codex, null);
   assert.doesNotMatch(
-    JSON.stringify([...providers]),
+    JSON.stringify(providers),
     /secret|acme|front|back|Users/,
   );
-  assert.throws(() => countRunning({}, []));
+  // Runtime model wins, and a "default" model or missing thinking is named as
+  // the CLI listing did.
+  assert.deepEqual(
+    countRunning(
+      [
+        agent("claude/default", { effectiveThinkingOptionId: null }),
+        agent("codex/gpt-5.5", { runtimeInfo: { model: "gpt-5.6" } }),
+      ],
+      workspaces,
+    ),
+    {
+      claude: {
+        fg: 1,
+        bg: 0,
+        details: [{ kind: "fg", count: 1, thinking: "auto" }],
+      },
+      codex: {
+        fg: 1,
+        bg: 0,
+        details: [{ kind: "fg", count: 1, model: "gpt-5.6", thinking: "high" }],
+      },
+    },
+  );
 });
 
-test("running counts need one login per provider and a recent sample", () => {
+test("running counts need one login per provider and a usable listing", () => {
   const view = collect([claude, codex(1), codex(2)], {}, now);
-  const sample = {
+  const sample: ActivitySnapshot = {
     sampledAt: now,
     providers: countRunning([agent("codex/gpt-5.6")], workspaces),
   };
-  const running = (at: number, activity: typeof sample | null = sample) =>
-    buildPublicUsage(view, "remaining", at, activity).accounts.map(
+  const running = (activity?: ActivitySnapshot) =>
+    buildPublicUsage({ ...view, activity }, "remaining", now).accounts.map(
       (a) => a.running,
     );
-  assert.deepEqual(running(now), [{ fg: 0, bg: 0, details: [] }, null, null]);
-  assert.deepEqual(running(now + ACTIVITY_FRESH_MS + 1), [null, null, null]);
-  assert.deepEqual(running(now, null), [null, null, null]);
-});
-
-test("activity sampler shares one read, keeps the last sample on failure and forgets on clear", async () => {
-  const calls: string[] = [];
-  let fail = false;
-  const sampler = activitySampler(async (args) => {
-    calls.push(args.join(" "));
-    if (fail) throw new Error("daemon away");
-    return [];
-  }, new AbortController().signal);
-  await Promise.all([sampler.poll(), sampler.poll()]);
-  assert.deepEqual(calls, [
-    "ls --global --background --json",
-    "workspace ls --background --json",
+  assert.deepEqual(running(sample), [
+    { fg: 0, bg: 0, details: [] },
+    null,
+    null,
   ]);
-  const first = sampler.read();
-  assert.ok(first);
-  fail = true;
-  await sampler.poll();
-  assert.equal(sampler.read(), first);
-  const late = sampler.poll();
-  sampler.clear();
-  await late;
-  assert.equal(sampler.read(), null);
+  assert.deepEqual(running({ sampledAt: null, providers: {} }), [
+    null,
+    null,
+    null,
+  ]);
+  // Setting off: nothing is published at all.
+  assert.deepEqual(running(), [undefined, undefined, undefined]);
+  assert.equal("activity" in buildPublicUsage(view, "remaining", now), false);
 });
 
 function rawStatus(port: number, lines: string[]): Promise<number> {
@@ -370,7 +379,7 @@ const byClass = (root: Node, cls: string) =>
 const texts = (root: Node, cls: string) =>
   byClass(root, cls).map((n) => n.textContent);
 
-async function page(doc: unknown, stored: Map<string, string>) {
+async function page(doc: unknown) {
   const app = make("main");
   const controls = make("div");
   const others = { meta: make("div"), updated: make("span") };
@@ -398,10 +407,6 @@ async function page(doc: unknown, stored: Map<string, string>) {
       addEventListener() {},
     },
     window: { addEventListener() {} },
-    localStorage: {
-      getItem: (k: string) => stored.get(k) ?? null,
-      setItem: (k: string, v: string) => void stored.set(k, v),
-    },
     fetch: async () => ({ ok: true, json: async () => doc }),
     setTimeout: () => 1,
     clearTimeout() {},
@@ -409,19 +414,23 @@ async function page(doc: unknown, stored: Map<string, string>) {
     Date: FixedDate,
   });
   await new Promise((r) => setImmediate(r));
-  const button = (label: string) =>
-    all(controls).find((n) => n.tag === "button" && n.textContent === label)!;
-  return { app, button };
+  return { app, controls };
 }
 
-test("web page shows plan, icon, balances, running agents, a plain mode and a browser-only order", async () => {
+test("web page shows plan, icon, balances and running agents with no view or order controls", async () => {
   const view = collect([claude, codex(1)], {}, now);
-  const doc = buildPublicUsage(view, "remaining", now, {
-    sampledAt: now,
-    providers: countRunning([agent("claude/claude-opus-5-6")], workspaces),
-  });
-  const stored = new Map<string, string>();
-  const { app, button } = await page(doc, stored);
+  const doc = buildPublicUsage(
+    {
+      ...view,
+      activity: {
+        sampledAt: now,
+        providers: countRunning([agent("claude/claude-opus-5-6")], workspaces),
+      },
+    },
+    "remaining",
+    now,
+  );
+  const { app, controls } = await page(doc);
 
   assert.deepEqual(texts(app, "name"), ["Claude", "Codex"]);
   assert.deepEqual(texts(app, "plan"), ["Max 20x", "pro"]);
@@ -440,43 +449,23 @@ test("web page shows plan, icon, balances, running agents, a plain mode and a br
   assert.deepEqual(texts(popup, "act-run-model"), ["claude-opus-5-6 · high"]);
   assert.deepEqual(texts(popup, "act-run-counts"), ["FG 1"]);
 
-  // Plain mode keeps bars and balances and drops every activity overlay.
-  button("Paseo").onclick!();
-  for (const cls of ["act-chip", "meter", "act-detail", "row-slots"])
-    assert.equal(byClass(app, cls).length, 0, cls);
-  assert.equal(byClass(app, "bar").length, 5);
-  assert.ok(byClass(app, "kv").length >= 3);
-  assert.equal(stored.get("poolside-web-mode"), "paseo");
-
+  // Card order and layout are the host's: the page adds no controls of its own.
+  assert.equal(controls.children.length, 0);
   assert.equal(byClass(app, "move").length, 0);
-  button("Order").onclick!();
-  const [up, down] = byClass(app, "move");
-  assert.equal(up.disabled, true);
-  down.onclick!();
-  assert.deepEqual(texts(app, "name"), ["Codex", "Claude"]);
-  assert.equal(stored.get("poolside-web-order"), '["codex","claude"]');
-
-  const reloaded = await page(doc, stored);
-  assert.deepEqual(texts(reloaded.app, "name"), ["Codex", "Claude"]);
-  assert.equal(byClass(reloaded.app, "meter").length, 0);
+  assert.equal(byClass(app, "bar").length, 5);
+  assert.ok(byClass(app, "meter").length > 0);
 });
 
-test("web page hides stale running counts and works with browser storage blocked", async () => {
+test("web page shows unknown running counts, and none when the setting is off", async () => {
   const view = collect([claude], {}, now);
-  const doc = buildPublicUsage(view, "remaining", now, {
-    sampledAt: now,
-    providers: new Map(),
-  });
-  doc.activity = { sampledAt: iso(now - ACTIVITY_FRESH_MS - 1) };
-  const blocked = new Map<string, string>();
-  blocked.get = () => {
-    throw new Error("blocked");
-  };
-  blocked.set = () => {
-    throw new Error("blocked");
-  };
-  const { app, button } = await page(doc, blocked);
-  assert.deepEqual(texts(app, "act-chip"), ["FG/BG —"]);
-  button("Paseo").onclick!();
-  assert.equal(byClass(app, "act-chip").length, 0);
+  const unknown = await page(
+    buildPublicUsage(
+      { ...view, activity: { sampledAt: null, providers: {} } },
+      "remaining",
+      now,
+    ),
+  );
+  assert.deepEqual(texts(unknown.app, "act-chip"), ["FG/BG —"]);
+  const off = await page(buildPublicUsage(view, "remaining", now));
+  assert.equal(byClass(off.app, "act-chip").length, 0);
 });

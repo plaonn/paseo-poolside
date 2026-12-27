@@ -443,18 +443,8 @@ test("public /usage.json strict allowlist strips PII, IDs, hashes, plans, detail
       `${label} must not contain write controls or external URLs`,
     );
   }
-  // Browser storage holds only the view mode and card order, through one helper.
-  assert.deepEqual(jsRes.body.match(/localStorage\.\w+\([^)]*\)/g), [
-    "localStorage.getItem(key)",
-    "localStorage.setItem(key, value)",
-  ]);
-  assert.deepEqual(
-    [...jsRes.body.matchAll(/(?:remember|recall)\((\w+)/g)]
-      .map((m) => m[1])
-      .filter((name) => name !== "key")
-      .sort(),
-    ["MODE_KEY", "MODE_KEY", "ORDER_KEY", "ORDER_KEY"],
-  );
+  // The page keeps no view choices of its own.
+  assert.doesNotMatch(jsRes.body, /localStorage/);
   assert.doesNotMatch(htmlRes.body, /<button|<form|<input|<style|<script[^>]*>[^<]/i);
 });
 
@@ -854,7 +844,7 @@ JSON
   const calls = () => readFileSync(cliLog, "utf8").trim().split("\n");
   const usageCalls = () => calls().filter((c) => / usage /.test(c));
   const activityCalls = () => calls().filter((c) => !/ usage /.test(c));
-  // While the web view is off, agents and workspaces are never listed.
+  // Agents and workspaces are never listed through the CLI.
   assert.deepEqual(activityCalls(), []);
 
   // Enable web server on a free loopback port via settings update
@@ -886,15 +876,12 @@ JSON
   // Usage was read exactly once (initial poll only, never by HTTP requests).
   assert.equal(usageCalls().length, 1);
   assert.match(usageCalls()[0], /usage ls --json$/);
-  // Listening takes one read-only activity sample; requests add none.
-  for (let i = 0; i < 80 && activityCalls().length < 2; i++)
-    await new Promise((r) => setTimeout(r, 25));
+  // Listening adds no activity listing, and no lifecycle hook (the mock has
+  // none to register) while the activity setting is off.
   await httpFetch(port, "/usage.json");
   await new Promise((r) => setTimeout(r, 100));
-  assert.deepEqual(activityCalls(), [
-    `ls --global --background --json --home ${dir}`,
-    `workspace ls --background --json --home ${dir}`,
-  ]);
+  assert.deepEqual(activityCalls(), []);
+  assert.equal("activity" in body1, false);
   assert.doesNotMatch(calls().join("\n"), /--refresh|inspect/);
 
   // Disposing the plugin closes the loopback HTTP server cleanly

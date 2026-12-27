@@ -159,6 +159,20 @@ const COMMON_CSS = String.raw`  :root {
   }
   .act-detail[hidden] { display: none; }
   .act-detail-line + .act-detail-line { margin-top: 3px; }
+  .kv span:first-child { flex: none; }
+  .card-title { row-gap: 4px; }
+  button.act-chip {
+    display: inline-block; flex: none; width: auto; height: auto;
+    font: inherit; font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer;
+    background: var(--pill); color: var(--fg); border: 1px solid var(--border);
+    border-radius: 999px; padding: 3px 9px; white-space: nowrap;
+  }
+  button.act-chip.na { color: var(--dim); }
+  button.act-chip:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+  .card-head.has-pool-popup .act-detail { z-index: 4; }
+  .act-run-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .act-run-model { color: var(--fg); font-weight: 500; }
+  .act-run-counts { white-space: nowrap; }
   @media (forced-colors: active) {
     .bar i.stripe { forced-color-adjust: none; opacity: 1; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
     .bar i.blocked { forced-color-adjust: none; opacity: 1; background: repeating-linear-gradient(-45deg, CanvasText 0 2px, Canvas 2px 6px); border-left-color: CanvasText; }
@@ -228,36 +242,7 @@ const WEB_CSS = String.raw`  .web-head {
   }
   #updated:empty { display: none; }
   .web-head { flex-wrap: wrap; }
-  .kv span:first-child { flex: none; }
-  .web-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
-  .actions { display: flex; gap: 6px; margin-left: auto; }
-  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-  .btn {
-    font: inherit; font-size: 12.5px; line-height: 1.3; cursor: pointer; min-height: 32px;
-    background: var(--card); color: var(--dim); border: 1px solid var(--border);
-    border-radius: 8px; padding: 5px 10px; white-space: nowrap;
-  }
-  .seg .btn { border: 0; border-radius: 0; }
-  .seg .btn + .btn { border-left: 1px solid var(--border); }
-  .btn.active { color: var(--fg); background: var(--pill); }
-  .btn:focus-visible, .move:focus-visible, .act-chip:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-  .card-title { row-gap: 4px; }
-  .act-chip {
-    font: inherit; font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer;
-    background: var(--pill); color: var(--fg); border: 1px solid #3d4048;
-    border-radius: 999px; padding: 3px 9px; white-space: nowrap;
-  }
-  .act-chip.na { color: var(--dim); }
-  .card-head.has-pool-popup .act-detail { z-index: 4; }
-  .act-run-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-  .act-run-model { color: var(--fg); font-weight: 500; }
-  .act-run-counts { white-space: nowrap; }
-  .reorder { display: inline-flex; gap: 4px; margin-left: 8px; }
-  .move {
-    font: inherit; cursor: pointer; width: 34px; height: 30px; padding: 0;
-    background: var(--pill); color: var(--fg); border: 1px solid var(--border); border-radius: 6px;
-  }
-  .move:disabled { opacity: 0.3; cursor: default; }`;
+  .web-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }`;
 
 export function dashboardCss(mode: "frame" | "web"): string {
   return COMMON_CSS + "\n" + (mode === "frame" ? FRAME_CSS : WEB_CSS);
@@ -1006,62 +991,12 @@ function resolveTone(w, forecastAt, nowMs, pace) {
   return windowTone(w);
 }`;
 
-// Web-only view choices. They stay in this browser and never reach the host.
-const WEB_CONTROLS = String.raw`const MODE_KEY = "poolside-web-mode";
-const ORDER_KEY = "poolside-web-order";
-const RUNNING_FRESH_MS = 180000;
-function recall(key) {
-  try { return localStorage.getItem(key); } catch { return null; }
-}
-function remember(key, value) {
-  try { localStorage.setItem(key, value); } catch {}
-}
-let viewMode = recall(MODE_KEY) === "paseo" ? "paseo" : "activity";
-let editing = false;
-
-function orderedAccounts(accounts) {
-  let saved = [];
-  try { saved = JSON.parse(recall(ORDER_KEY) || "[]"); } catch {}
-  const rank = new Map(Array.isArray(saved) ? saved.map((k, i) => [k, i]) : []);
-  return accounts
-    .map((a, i) => ({ a, r: rank.has(a.key) ? rank.get(a.key) : 10000 + i }))
-    .sort((x, y) => x.r - y.r)
-    .map(x => x.a);
-}
-
-function moveCard(list, index, delta) {
-  const to = index + delta;
-  if (to < 0 || to >= list.length) return;
-  const keys = list.map(a => a.key);
-  [keys[index], keys[to]] = [keys[to], keys[index]];
-  remember(ORDER_KEY, JSON.stringify(keys));
-  closePoolPopups();
-  render(lastDoc);
-}
-
-function reorderControls(list, index, name) {
-  const box = el("span", "reorder");
-  for (const [delta, glyph, label] of [[-1, "↑", IS_KO ? " 위로" : " up"], [1, "↓", IS_KO ? " 아래로" : " down"]]) {
-    const b = el("button", "move", glyph);
-    b.type = "button";
-    b.disabled = index + delta < 0 || index + delta >= list.length;
-    b.setAttribute("aria-label", name + label);
-    b.onclick = () => moveCard(list, index, delta);
-    box.append(b);
-  }
-  return box;
-}
-
-function iconSrc(svg) {
-  if (!svg || !svg.startsWith("<svg")) return null;
-  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg.replace(/currentColor/g, "#d4d7de"));
-}
-
-// Running agents of one account. Absent when the host does not collect them.
+const RUNNING_CHIP = String.raw`// Running agents of one account. Absent when the host does not collect them.
 function runningChip(a, doc, nowMs) {
   if (a.running === undefined) return null;
-  const age = nowMs - Date.parse((doc.activity && doc.activity.sampledAt) || "");
-  const run = age <= RUNNING_FRESH_MS && age >= -60000 ? a.running : null;
+  // Counts change on lifecycle events, so an old count is not by itself wrong.
+  const sampledMs = Date.parse((doc.activity && doc.activity.sampledAt) || "");
+  const run = Number.isFinite(sampledMs) ? a.running : null;
   const text = run ? "FG " + run.fg + " · BG " + run.bg : "FG/BG —";
   const chip = el("button", run ? "act-chip" : "act-chip na", text);
   chip.type = "button";
@@ -1090,6 +1025,7 @@ function runningChip(a, doc, nowMs) {
       ? (IS_KO ? "실행 중인 에이전트 없음" : "No running agents")
       : (IS_KO ? "실행 중인 FG/BG 수를 확인할 수 없음" : "Running FG/BG count unavailable")));
   }
+  if (run) popup.append(el("div", "act-detail-line", (IS_KO ? "집계: " : "Counted ") + ago(nowMs - sampledMs)));
   function reveal(open) {
     chip.setAttribute("aria-expanded", open ? "true" : "false");
     popup.hidden = !open;
@@ -1101,43 +1037,12 @@ function runningChip(a, doc, nowMs) {
     if (!wasOpen) { openPools.add(popup.id); reveal(true); }
   };
   return { chip, popup };
-}
+}`;
 
-const controls = document.getElementById("controls");
-if (controls) {
-  const seg = el("div", "seg");
-  seg.setAttribute("role", "group");
-  const modes = [["paseo", "Paseo"], ["activity", IS_KO ? "활동" : "Activity"]].map(([mode, label]) => {
-    const b = el("button", "btn", label);
-    b.type = "button";
-    b.onclick = () => {
-      viewMode = mode;
-      remember(MODE_KEY, mode);
-      sync();
-      closePoolPopups();
-      if (lastDoc) render(lastDoc);
-    };
-    seg.append(b);
-    return [mode, b];
-  });
-  const edit = el("button", "btn", "");
-  edit.type = "button";
-  edit.onclick = () => {
-    editing = !editing;
-    sync();
-    if (lastDoc) render(lastDoc);
-  };
-  function sync() {
-    for (const [mode, b] of modes) {
-      b.className = mode === viewMode ? "btn active" : "btn";
-      b.setAttribute("aria-pressed", String(mode === viewMode));
-    }
-    edit.className = editing ? "btn active" : "btn";
-    edit.textContent = editing ? (IS_KO ? "완료" : "Done") : (IS_KO ? "순서" : "Order");
-    edit.setAttribute("aria-pressed", String(editing));
-  }
-  sync();
-  controls.append(seg, edit);
+// The web view is read-only; card order and display options are the host's.
+const WEB_CONTROLS = String.raw`function iconSrc(svg) {
+  if (!svg || !svg.startsWith("<svg")) return null;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg.replace(/currentColor/g, "#d4d7de"));
 }`;
 
 const FRAME_CONTROLS = String.raw`function iconSrc(svg) {
@@ -1391,8 +1296,8 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
   }
   const app = document.getElementById("app");
   app.replaceChildren();
-  const list = ${readOnly ? "orderedAccounts(doc.accounts || [])" : "doc.accounts || []"};
-  ${readOnly ? 'const activityOn = viewMode === "activity";\n  ' : ""}if (!list.length) {
+  const list = doc.accounts || [];
+  if (!list.length) {
     const emptyText = ${
       readOnly
         ? 'doc.updatedAt == null && !doc.failed ? T.waitingFirst : T.noUsage'
@@ -1414,9 +1319,7 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
     const card = el("div", staleCard && hasBody ? "card stale-card" : "card");
     const head = el("div", "card-head");
     const title = el("div", "card-title");
-    ${
-      readOnly
-        ? `const src = iconSrc(a.icon);
+    const src = iconSrc(a.icon);
     if (src) {
       const img = el("img", "icon");
       img.src = src;
@@ -1425,25 +1328,13 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
     }
     title.append(el("span", "name", a.name));
     if (a.plan) title.append(el("span", "plan", a.plan));
-    const running = activityOn ? runningChip(a, doc, now) : null;
+    const running = runningChip(a, doc, now);
     if (running) title.append(running.chip);
-    head.append(title);
-    if (editing) head.append(reorderControls(list, idx, a.name));
+    ${readOnly ? "" : "head.append(handle(idx, a.name, movable));\n    "}head.append(title);
+    ${readOnly ? "" : "if (a.orderId) head.append(refreshButton(a.orderId, a.name));"}
     if (running) {
       head.classList.add("has-pool-popup");
       head.append(running.popup);
-    }`
-        : `const src = iconSrc(a.icon);
-    if (src) {
-      const img = el("img", "icon");
-      img.src = src;
-      img.alt = "";
-      title.append(img);
-    }
-    title.append(el("span", "name", a.name));
-    if (a.plan) title.append(el("span", "plan", a.plan));
-    head.append(handle(idx, a.name, movable), title);
-    if (a.orderId) head.append(refreshButton(a.orderId, a.name));`
     }
     card.append(head);
     if (a.status !== "available") {
@@ -1456,7 +1347,7 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
     const body = staleCard && hasBody ? el("div", "stale-body") : card;
     const forecastAt = a.canEstimate ? a.forecastAt : null;
     const rowDetails = new Map();
-    for (const pool of ${readOnly ? "activityOn ? accountPools(a, windows) : []" : "accountPools(a, windows)"}) {
+    for (const pool of accountPools(a, windows)) {
       const details = poolDetails(a, pool, actSt, T);
       if (pool.five && details.five) rowDetails.set(pool.five, details.five);
       if (pool.week && details.week) rowDetails.set(pool.week, details.week);
@@ -1477,7 +1368,7 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
       const top = el("div", "row-top");
       const left = el("span", "row-left");
       left.append(el("span", "row-label", w.label || w.id));
-      const slotSummary = ${readOnly ? "activityOn && " : ""}!resetPassed ? fmtRowSlots(a, w, rem, actSt, T) : null;
+      const slotSummary = !resetPassed ? fmtRowSlots(a, w, rem, actSt, T) : null;
       if (slotSummary) {
         const rs = el("span", "row-slots", slotSummary.text);
         rs.title = slotSummary.tip;
@@ -1518,10 +1409,10 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
         }
       }
 
-      content.append(${readOnly ? "activityOn && " : ""}!resetPassed ? activityMeter(bar, a, w, rem, actSt, tone, limit, usedMode, used) : bar);
+      content.append(!resetPassed ? activityMeter(bar, a, w, rem, actSt, tone, limit, usedMode, used) : bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
       if (subText) content.append(el("div", "sub", subText));
-      ${readOnly ? "if (!activityOn) { row.append(content); body.append(row); continue; }\n      " : ""}row.classList.add("has-pool-popup");
+      row.classList.add("has-pool-popup");
       const detailId = "act-detail-" + (${readOnly ? "a.key || idx" : "a.orderId || idx"}) + "-" + windows.indexOf(w);
       content.setAttribute("role", "button");
       content.tabIndex = 0;
@@ -1718,6 +1609,7 @@ export function dashboardScript(mode: "frame" | "web"): string {
   return [
     SCRIPT_HEAD(readOnly),
     SCRIPT_CORE,
+    RUNNING_CHIP,
     readOnly ? WEB_CONTROLS : FRAME_CONTROLS,
     RENDER_BODY(readOnly),
     readOnly ? WEB_BRIDGE : FRAME_BRIDGE,
