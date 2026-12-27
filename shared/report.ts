@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { activitySnapshot } from "./activity";
 
 export const scale = z.object({
   size: z.number(),
@@ -48,6 +49,8 @@ export const saveOrder = defineRpc({
 });
 const view = z.object({
   order: orderSchema.optional(),
+  // Absent while the activity setting is off.
+  activity: activitySnapshot.optional(),
   checked: z.number().nullable(),
   failed: z.boolean(),
   storageError: z.boolean(),
@@ -89,6 +92,13 @@ export const readView = defineRpc({
   name: "poolside.view",
   input: z.object({ detail: z.boolean().optional() }),
   output: view,
+});
+// Optional activity refresh has its own short-lived SDK context. It must not
+// delay the ordinary usage view, which always reads the shared cached state.
+export const refreshActivity = defineRpc({
+  name: "poolside.activity-refresh",
+  input: z.object({}),
+  output: z.object({}),
 });
 export const FIVE = 18000,
   WEEK = 604800,

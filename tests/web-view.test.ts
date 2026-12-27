@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { URL } from "node:url";
 import type {
   PluginServerContext,
   PluginSettings,
@@ -24,6 +25,8 @@ import {
 } from "../server/web";
 import { project } from "../shared/project";
 import { buildPublicUsage } from "../shared/public-view";
+import { POOLSIDE_LOGO_SVG, POOLSIDE_LOGO_URI } from "../shared/brand";
+import { findSvgIconProblem } from "@getpaseo/plugin";
 import { FIVE, FRESH, WEEK, type ViewData } from "../shared/report";
 import {
   DEFAULT_WEB_PORT,
@@ -439,10 +442,12 @@ test("public /usage.json strict allowlist strips PII, IDs, hashes, plans, detail
   ] as const) {
     assert.doesNotMatch(
       body,
-      /postMessage|localStorage|sessionStorage|refreshButton|addPin|onpointerdown|relocate|localOrder|https?:\/\//i,
-      `${label} must not contain write controls, storage or external URLs`,
+      /postMessage|sessionStorage|indexedDB|document\.cookie|refreshButton|addPin|onpointerdown|relocate|localOrder|method:\s*["']|https?:\/\//i,
+      `${label} must not contain write controls or external URLs`,
     );
   }
+  // The page keeps no view choices of its own.
+  assert.doesNotMatch(jsRes.body, /localStorage/);
   assert.doesNotMatch(htmlRes.body, /<button|<form|<input|<style|<script[^>]*>[^<]/i);
 });
 
@@ -486,6 +491,10 @@ test("HTTP server enforces loopback bind, headers, CSP, no-store, allowed method
   assert.equal(home.status, 200);
   assert.equal(home.headers["content-type"], "text/html; charset=utf-8");
   assertCommonHeaders(home.headers, HTML_CSP);
+  assert.equal(POOLSIDE_LOGO_SVG, readFileSync(new URL("../assets/icon.svg", import.meta.url), "utf8"));
+  assert.equal(findSvgIconProblem(POOLSIDE_LOGO_SVG), null);
+  assert.ok(home.body.includes(`src="${POOLSIDE_LOGO_URI}"`));
+  assert.doesNotMatch(home.body, /id="updated"/);
 
   const json = await httpFetch(srv.port, "/usage.json?ts=123");
   assert.equal(json.status, 200);
@@ -805,6 +814,7 @@ JSON
         },
       };
     },
+    addHook: () => () => {},
     handle(contract: { name: string }, handler: (input: unknown) => unknown) {
       handlers.set(contract.name, handler);
     },
@@ -839,6 +849,12 @@ JSON
     error: null,
   });
 
+  const calls = () => readFileSync(cliLog, "utf8").trim().split("\n");
+  const usageCalls = () => calls().filter((c) => / usage /.test(c));
+  const activityCalls = () => calls().filter((c) => !/ usage /.test(c));
+  // Agents and workspaces are never listed through the CLI.
+  assert.deepEqual(activityCalls(), []);
+
   // Enable web server on a free loopback port via settings update
   const port = await reserveFreePort();
   settingsMap.get("poolside-web")!.set({ enabled: true, port });
@@ -865,11 +881,19 @@ JSON
   const res2 = await httpFetch(port, "/usage.json");
   assert.equal(JSON.parse(res2.body).displayAs, "used");
 
-  // CLI was called exactly once (initial poll only, never by HTTP requests)
-  const loggedCalls = readFileSync(cliLog, "utf8").trim().split("\n");
-  assert.equal(loggedCalls.length, 1);
-  assert.match(loggedCalls[0], /usage ls --json$/);
-  assert.doesNotMatch(loggedCalls[0], /--refresh|inspect/);
+  // Usage was read exactly once (initial poll only, never by HTTP requests).
+  assert.equal(usageCalls().length, 1);
+  assert.match(usageCalls()[0], /usage ls --json$/);
+  // Activity is on by default, but HTTP is only a cached projection. Without
+  // an SDK hook/RPC it starts unknown and listening adds no CLI listing.
+  await httpFetch(port, "/usage.json");
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(activityCalls(), []);
+  assert.deepEqual(body1.activity, { sampledAt: null });
+  settingsMap.get("poolside-activity")!.set({ enabled: false });
+  assert.equal("activity" in JSON.parse((await httpFetch(port, "/usage.json")).body), false);
+  assert.deepEqual(activityCalls(), []);
+  assert.doesNotMatch(calls().join("\n"), /--refresh|inspect/);
 
   // Disposing the plugin closes the loopback HTTP server cleanly
   disposed = true;
@@ -1002,7 +1026,6 @@ test("read-only web script renders waiting, live remaining/used, aged, stale and
     all(root).filter((n) => n.className.split(/\s+/).includes(cls));
 
   const meta = make("div");
-  const updated = make("span");
   const app = make("main");
   const timers: Array<() => void> = [];
   let currentNow = now;
@@ -1023,7 +1046,6 @@ test("read-only web script renders waiting, live remaining/used, aged, stale and
       createElement: make,
       getElementById(id: string) {
         if (id === "meta") return meta;
-        if (id === "updated") return updated;
         if (id === "app") return app;
         return all(app).find((n) => n.id === id) ?? null;
       },
@@ -1091,6 +1113,7 @@ test("read-only web script renders waiting, live remaining/used, aged, stale and
   assert.equal(all(app).filter((n) => n.tag === "button").length, 0);
   assert.equal(byClass(app, "account").length, 0);
   assert.equal(byClass(app, "plan").length, 0);
+  assert.equal(byClass(app, "card-updated").length, 1);
 
   // Clicking a meter opens detail popup; Escape closes it cleanly
   const hit = byClass(app, "pool-hit")[1];
@@ -1265,6 +1288,7 @@ echo '[]'
         subscribe: () => () => {},
       };
     },
+    addHook: () => () => {},
     handle(contract: { name: string }, handler: (input: unknown) => unknown) {
       handlers.set(contract.name, handler);
     },
@@ -1323,5 +1347,5 @@ echo '[]'
     await new Promise((r) => setTimeout(r, 25));
   }
   const loggedCalls = readFileSync(cliLog, "utf8").trim().split("\n");
-  assert.equal(loggedCalls.length, 1);
+  assert.equal(loggedCalls.filter((c) => / usage /.test(c)).length, 1);
 });

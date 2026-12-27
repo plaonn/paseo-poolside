@@ -50,7 +50,7 @@ Both sidebar entries show the remaining percentages for each pool and add neutra
 
 ## Collection and privacy
 
-The server plugin runs a normal `paseo usage ls --json` at startup and every minute, including while the panel is closed. It targets the daemon home. Paseo may fetch automatic sources after cache expiry. Manual sources can remain unfetched. Only pressing a refresh button requests a forced refresh. The top button runs `usage ls --refresh --json` for all reports, including manual sources. The card button uses `usage inspect <report-id> --refresh --json`. Paseo 0.21.3 performs a normal list before refreshing that report. These requests can contact providers. Poolside never starts an agent or sends a model prompt. The sidebar and detail screen otherwise read the host's in-memory view. If a fetch fails, the card can show Paseo's last successful reading with a warning. Retained data never advances the scale.
+The server plugin runs a normal `paseo usage ls --json` at startup and every minute, including while the panel is closed. It targets the daemon home. Paseo may fetch automatic sources after cache expiry. Manual sources can remain unfetched. A forced refresh is requested when you press a refresh button, or once after a limit resets (see below). The top button runs `usage ls --refresh --json` for all reports, including manual sources. The card button uses `usage inspect <report-id> --refresh --json`. Paseo 0.21.3 performs a normal list before refreshing that report. These requests can contact providers. Poolside never starts an agent or sends a model prompt. The sidebar and detail screen otherwise read the host's in-memory view. If a fetch fails, the card can show Paseo's last successful reading with a warning. Retained data never advances the scale.
 
 The legacy public SDK list omits report IDs, per-report success times and unfetched reports. Poolside uses the common CLI instead. It pairs one unambiguous 5h and 7d window per report. Multi-pool reports require a verified mapping. The only exception table comes from the dashboard and matches Antigravity's separate Gemini and third-party window IDs. Unknown combinations still show individual meters.
 
@@ -58,11 +58,32 @@ Only a newer provider observation (or successful fetch timestamp if observation 
 
 History lives in `plugin-data/poolside/history-v1.json` under the host's Paseo home. The file contains hashed keys, numerical segment endpoints, flags and sample counts. It retains up to 80 segments per pair and prunes segments older than 14 days on successful reads. Counts are cumulative while a pair is retained. Treat usage timing as private. Clients on this host can see provider labels, plans, filtered icons, balances and meters. The detail screen also shows provider-supplied account labels (which may be email addresses) and display details. Be mindful of this when sharing screenshots. Poolside keeps these labels out of its history, order file and pin preferences. Pins use hashed report and item keys in host settings. Poolside excludes raw report IDs, authentication inputs, raw errors and CLI dumps from the view. Poolside has no external upload endpoint.
 
+## Running agent counts
+
+**Plugin settings → Activity → Running agent counts** is on by default and saved per host; an explicit off setting is preserved. When on, each account card in the dialog and the web view shows the running foreground (FG) and background (BG) agents of its provider, with model and thinking names in the detail. A provider with more than one account shows a dash, because an agent does not say which account it uses. Turning it on does not depend on the web view.
+
+Poolside counts through the plugin SDK. It lists running agents, and their workspaces when there are any, after an agent is created, starts or ends a turn, closes or is archived, after a workspace is archived, and through a separate asynchronous activity RPC prompted by an open app's existing usage read when the last listing is at least a minute old. Usage reads always answer from the cache without waiting for the activity listing; the next ordinary view read sees updated counts. It runs no separate timer, CLI command or subscription for this. Turning the setting off removes those hooks, drops the counts and makes no further listing.
+
+The SDK gives a plugin no access to agents at startup. Until an app reads usage or an agent does something, for example after a restart with only the web view in use, the counts show a dash rather than zero. A change that raises no hook, such as moving a workspace between foreground and background, appears at the next of those reads. The detail shows when the counts were taken, and a failed listing shows a dash. Only the counts, model names and thinking levels are kept; agent names, IDs, paths and workspaces are discarded after counting.
+
+## Refresh after a reset
+
+**Plugin settings → Refresh → Refresh after a limit resets** is on by default, including for existing installs, and is saved per host. About 30 seconds after an announced five-hour or weekly reset, Poolside runs `usage inspect <report-id> --refresh --json` once for that report. This includes manual-only sources such as Antigravity, whose provider asks for usage to be read only on request. Turn the setting off if you don't want that.
+
+- Only a future reset seen on a window with usage above zero is scheduled. Unused, undated, errored and deferred readings schedule nothing. A changed reset moves the read and a cleared one cancels it. Monthly windows and balances are not included.
+- Five-hour and weekly resets within two minutes of each other share one read. If a poll or manual refresh already shows the new window, no extra read is made.
+- A failed read is not retried. While the regular poll is failing, or a report is errored or deferred, the read waits.
+- A reset that passed while the plugin was stopped or the machine slept is read at most once on return. Turning the setting off drops scheduled reads, and turning it on does not replay past resets.
+
 ## Optional read-only web view
 
 Under **Plugin settings → Read-only web view**, you can optionally enable a loopback HTTP server bound only to `127.0.0.1` on an unprivileged port (`1024`–`65535`, default `4787`). It is off by default, so existing installs do not open any listening port.
 
-When enabled, Poolside serves a read-only usage page at `/` and an anonymized `/usage.json` directly from the same in-memory sampled data (without extra CLI polling, forced refreshes or model prompts). The web page reuses Poolside's meter, pace, weekly scale and reset rendering with pin, refresh and reorder controls removed. Responses use `Cache-Control: no-store` and a strict allowlist that omits account labels/emails, report IDs, stable account hashes and pin keys, plans, display details, balances, raw icons, custom labels, paths and raw errors.
+When enabled, Poolside serves a read-only usage page at `/` and an anonymized `/usage.json`. The page is another output of what the plugin already holds: the same readings, expiry rules, weekly scales, running counts, **Percentages** setting and card order as the **Poolside** dialog. Requests never collect anything, refresh usage or send a model prompt. Refresh, pin, reorder and settings controls are left out, account names and labels are anonymized, and the sidebar-only options don't apply. Change the card order or **Percentages** in Paseo and the page follows on its next update. The server has no login, so anyone who can reach the port can read the page.
+
+**What is published.** For Claude, Codex and Antigravity: plan names, provider icons, window names, balances (**Credits**, **Extra usage**, **Spend credits**, **Spend limit**) and the **Extra usage** enabled state. Each passes an allowlist, so an unrecognized plan, icon, name or detail is left out or replaced by a generic name. Other sources publish meters only. Account labels and emails, report IDs, stable account hashes and pin keys, custom labels, paths, tokens and raw errors are never published. Responses use `Cache-Control: no-store`.
+
+**Host check.** To block DNS rebinding, a request is answered only if its `Host` header is `127.0.0.1` or `localhost` (any port) and any `Origin` header matches it. Other requests get 403. A local port forward keeps working. A reverse proxy must send a loopback `Host` and needs its own authentication.
 
 ## Remove
 

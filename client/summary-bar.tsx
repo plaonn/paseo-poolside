@@ -6,8 +6,9 @@ import {
   type PluginSidebarItemProps,
 } from "@getpaseo/plugin/client";
 import { changes } from "./changes";
-import { display, pins } from "../shared/display";
-import { readView, type ViewData } from "../shared/report";
+import { autoRefresh, display, pins } from "../shared/display";
+import { readView, refreshActivity, type ViewData } from "../shared/report";
+import { activityCatchUp } from "./activity-refresh";
 import { Icon, ProviderIcon } from "@getpaseo/plugin/client/ui";
 import {
   inlineLayout,
@@ -36,6 +37,8 @@ export function SummaryBar({
   selected: boolean;
   onPress: () => void;
 }) {
+  // Warm the host's settings cache without delaying the sidebar or changing it.
+  useSettings(autoRefresh);
   const selection = useSettings(pins);
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
@@ -49,6 +52,7 @@ export function SummaryBar({
   }, [host.id]);
   const settings = useSettings(display);
   const read = useRpc(readView);
+  const refreshRunning = useRpc(refreshActivity);
   const [snapshot, setSnapshot] = useState<
     { host: string; data: ViewData } | undefined
   >();
@@ -56,10 +60,14 @@ export function SummaryBar({
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
+    const catchUp = activityCatchUp(() => refreshRunning({}));
     async function update() {
       try {
         const data = await read({});
-        if (active) setSnapshot({ host: host.id, data });
+        if (active) {
+          setSnapshot({ host: host.id, data });
+          catchUp(data);
+        }
       } catch {
         if (active)
           setSnapshot((previous) =>
@@ -75,7 +83,7 @@ export function SummaryBar({
       active = false;
       clearTimeout(timer);
     };
-  }, [host.id, read, generation]);
+  }, [host.id, read, refreshRunning, generation]);
   const displayAs =
     settings.status === "ready" ? settings.values.displayAs : "remaining";
   const rows =

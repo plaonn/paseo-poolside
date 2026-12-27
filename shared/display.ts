@@ -15,6 +15,23 @@ export const display = defineSettings({
   }),
 });
 
+// Separate from display options, so saving those can never drop this choice.
+export const autoRefresh = defineSettings({
+  id: "poolside-refresh",
+  scope: "host",
+  version: 1,
+  schema: z.object({ afterReset: z.boolean().default(true) }),
+});
+
+// Running FG/BG counts in the panel and the web view. Off: no SDK listings or
+// lifecycle hooks at all.
+export const activity = defineSettings({
+  id: "poolside-activity",
+  scope: "host",
+  version: 1,
+  schema: z.object({ enabled: z.boolean().default(true) }),
+});
+
 // Exceptions to the default selection (all windows, no balances).
 export const pins = defineSettings({
   id: "poolside-pins",

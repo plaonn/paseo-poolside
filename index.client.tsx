@@ -12,6 +12,7 @@ import { Panel } from "./client/panel";
 import { SummaryBar } from "./client/summary-bar";
 import { changes } from "./client/changes";
 import { refreshUsage } from "./shared/report";
+import { POOLSIDE_LOGO_SVG } from "./shared/brand";
 
 function HeaderIconButton({
   icon,
@@ -52,7 +53,7 @@ function HeaderIconButton({
     >
       <Icon
         name={icon}
-        size={15}
+        size={18}
         color={active ? c.foreground : c.foregroundMuted}
       />
     </Pressable>
@@ -98,7 +99,7 @@ export default function contribute(client: PluginClientContext) {
     }
 
     const headerActions = (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
         <HeaderIconButton
           icon="Settings"
           label={t("options")}
@@ -113,6 +114,10 @@ export default function contribute(client: PluginClientContext) {
           theme={theme}
           onPress={() => void refreshAll()}
         />
+        {/* Preserve the leading spacing; keep a compact 4px host modal title gap. */}
+        <View style={{ width: 24, height: 28, alignItems: "flex-end", justifyContent: "center", marginEnd: -4 }}>
+          <Icon icon={{ svg: POOLSIDE_LOGO_SVG }} size={20} />
+        </View>
       </View>
     );
 

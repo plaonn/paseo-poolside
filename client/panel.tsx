@@ -11,6 +11,7 @@ import {
   orderSchema,
   cardKey,
   refreshUsage,
+  refreshActivity,
   targetSchema,
   type ViewData,
 } from "../shared/report";
@@ -18,6 +19,7 @@ import { display, pins } from "../shared/display";
 import { dashboard } from "./dashboard";
 import { project } from "./project";
 import { changes } from "./changes";
+import { activityCatchUp } from "./activity-refresh";
 
 type Props = Pick<PluginHostProps, "host" | "theme"> & {
   onEscape: () => void;
@@ -39,7 +41,8 @@ export function Panel({
   const frame = useRef<HtmlFrameHandle>(null);
   const read = useRpc(readView),
     save = useRpc(saveOrder),
-    refresh = useRpc(refreshUsage);
+    refresh = useRpc(refreshUsage),
+    refreshRunning = useRpc(refreshActivity);
   const selection = useSettings(pins);
   const displaySettings = useSettings(display);
   const [ready, setReady] = useState(false);
@@ -72,15 +75,27 @@ export function Panel({
     if (!ready) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
+    const catchUp = activityCatchUp(() => refreshRunning({}));
     async function update() {
       const request = revision.current;
       try {
         await pending.current;
         const data = await read({ detail: true });
-        if (!disposed && request === revision.current) setSnapshot(() => data);
+        if (!disposed && request === revision.current) {
+          setSnapshot(() => data);
+          catchUp(data);
+        }
       } catch {
         if (!disposed && request === revision.current) {
-          setSnapshot((prev) => prev && { ...prev, failed: true });
+          setSnapshot(
+            (prev) =>
+              prev && {
+                ...prev,
+                failed: true,
+                // Counts from before a failed read are not current.
+                activity: prev.activity && { sampledAt: null, providers: {} },
+              },
+          );
           post({ failed: true });
         }
       }
@@ -91,7 +106,7 @@ export function Panel({
       disposed = true;
       clearTimeout(timer);
     };
-  }, [read, ready, generation]);
+  }, [read, refreshRunning, ready, generation]);
   const overrides =
     selection.status === "ready" ? selection.values.overrides : undefined;
   const displayAs =

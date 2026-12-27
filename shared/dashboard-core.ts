@@ -159,6 +159,20 @@ const COMMON_CSS = String.raw`  :root {
   }
   .act-detail[hidden] { display: none; }
   .act-detail-line + .act-detail-line { margin-top: 3px; }
+  .kv span:first-child { flex: none; }
+  .card-title { row-gap: 4px; }
+  button.act-chip {
+    display: inline-block; flex: none; width: auto; height: auto;
+    font: inherit; font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer;
+    background: var(--pill); color: var(--fg); border: 1px solid var(--border);
+    border-radius: 999px; padding: 3px 9px; white-space: nowrap;
+  }
+  button.act-chip.na { color: var(--dim); }
+  button.act-chip:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+  .card-head.has-pool-popup .act-detail { z-index: 4; }
+  .act-run-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .act-run-model { color: var(--fg); font-weight: 500; }
+  .act-run-counts { white-space: nowrap; }
   @media (forced-colors: active) {
     .bar i.stripe { forced-color-adjust: none; opacity: 1; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
     .bar i.blocked { forced-color-adjust: none; opacity: 1; background: repeating-linear-gradient(-45deg, CanvasText 0 2px, Canvas 2px 6px); border-left-color: CanvasText; }
@@ -221,12 +235,9 @@ const WEB_CSS = String.raw`  .web-head {
     font-weight: 600;
     letter-spacing: -0.01em;
   }
-  #updated {
-    font-size: 12px;
-    color: var(--dim);
-    font-variant-numeric: tabular-nums;
-  }
-  #updated:empty { display: none; }`;
+  .web-head { flex-wrap: wrap; }
+  .web-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .web-logo { display: block; flex: none; }`;
 
 export function dashboardCss(mode: "frame" | "web"): string {
   return COMMON_CSS + "\n" + (mode === "frame" ? FRAME_CSS : WEB_CSS);
@@ -975,6 +986,60 @@ function resolveTone(w, forecastAt, nowMs, pace) {
   return windowTone(w);
 }`;
 
+const RUNNING_CHIP = String.raw`// Running agents of one account. Absent when the host does not collect them.
+function runningChip(a, doc, nowMs) {
+  if (a.running === undefined) return null;
+  // Counts change on lifecycle events, so an old count is not by itself wrong.
+  const sampledMs = Date.parse((doc.activity && doc.activity.sampledAt) || "");
+  const run = Number.isFinite(sampledMs) ? a.running : null;
+  const text = run ? "FG " + run.fg + " · BG " + run.bg : "FG/BG —";
+  const chip = el("button", run ? "act-chip" : "act-chip na", text);
+  chip.type = "button";
+  const popup = el("div", "act-detail");
+  popup.id = "act-run-detail-" + a.key;
+  chip.setAttribute("aria-controls", popup.id);
+  chip.setAttribute("aria-label", a.name + (IS_KO ? " 실행 중 상세 (" : " running details (") + text + ")");
+  const rows = new Map();
+  for (const item of run ? run.details : []) {
+    const model = item.model || (IS_KO ? "모델 미상" : "unknown model");
+    const key = model + "\n" + (item.thinking || "");
+    const row = rows.get(key) || { model, thinking: item.thinking || "", counts: [] };
+    row.counts.push(item.kind.toUpperCase() + " " + item.count);
+    rows.set(key, row);
+  }
+  for (const row of rows.values()) {
+    const line = el("div", "act-detail-line act-run-row");
+    line.append(
+      el("span", "act-run-model", row.thinking ? row.model + " · " + row.thinking : row.model),
+      el("span", "act-run-counts", row.counts.join(" · ")),
+    );
+    popup.append(line);
+  }
+  if (!rows.size) {
+    popup.append(el("div", "act-detail-line", run
+      ? (IS_KO ? "실행 중인 에이전트 없음" : "No running agents")
+      : (IS_KO ? "실행 중인 FG/BG 수를 확인할 수 없음" : "Running FG/BG count unavailable")));
+  }
+  if (run) popup.append(el("div", "act-detail-line", (IS_KO ? "집계: " : "Counted ") + ago(nowMs - sampledMs)));
+  function reveal(open) {
+    chip.setAttribute("aria-expanded", open ? "true" : "false");
+    popup.hidden = !open;
+  }
+  reveal(openPools.has(popup.id));
+  chip.onclick = () => {
+    const wasOpen = !popup.hidden;
+    closePoolPopups();
+    if (!wasOpen) { openPools.add(popup.id); reveal(true); }
+  };
+  return { chip, popup };
+}`;
+
+// The web view is read-only; card order and display options are the host's.
+const WEB_CONTROLS = String.raw`function iconSrc(svg) {
+  if (!svg || !svg.startsWith("<svg")) return null;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg.replace(/currentColor/g, "#d4d7de"));
+}`;
+
 const FRAME_CONTROLS = String.raw`function iconSrc(svg) {
   if (!svg || !svg.startsWith("<svg")) return null;
   const colored = svg.replace(/currentColor/g, getComputedStyle(document.body).color);
@@ -1209,21 +1274,6 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
   lastDoc = doc;
   const now = Date.now();
   document.getElementById("meta").textContent = doc.failed ? T.loadErr : "";
-  ${
-    readOnly
-      ? `const updatedEl = document.getElementById("updated");
-  if (updatedEl) {
-    const ts = Date.parse(doc.updatedAt || "");
-    if (Number.isFinite(ts)) {
-      updatedEl.textContent = T.updated(ago(now - ts));
-      updatedEl.title = T.updated(fmtUpdatedTooltip(doc.updatedAt, now, T) || "");
-    } else {
-      updatedEl.textContent = "";
-      updatedEl.title = "";
-    }
-  }`
-      : ""
-  }
   const app = document.getElementById("app");
   app.replaceChildren();
   const list = doc.accounts || [];
@@ -1243,15 +1293,13 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
   list.forEach((a, idx) => {
     const staleCard = a.status !== "available" || a.retained;
     const windows = displayWindows(a);
-    ${readOnly ? "const hasBody = windows.length > 0;" : "const balances = a.balances || [];\n    const details = a.details || [];\n    const hasBody = windows.length > 0 || balances.length > 0 || details.length > 0;"}
+    const balances = a.balances || [];
+    const details = a.details || [];
+    const hasBody = windows.length > 0 || balances.length > 0 || details.length > 0;
     const card = el("div", staleCard && hasBody ? "card stale-card" : "card");
     const head = el("div", "card-head");
     const title = el("div", "card-title");
-    ${
-      readOnly
-        ? `title.append(el("span", "name", a.name));
-    head.append(title);`
-        : `const src = iconSrc(a.icon);
+    const src = iconSrc(a.icon);
     if (src) {
       const img = el("img", "icon");
       img.src = src;
@@ -1260,8 +1308,13 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
     }
     title.append(el("span", "name", a.name));
     if (a.plan) title.append(el("span", "plan", a.plan));
-    head.append(handle(idx, a.name, movable), title);
-    if (a.orderId) head.append(refreshButton(a.orderId, a.name));`
+    const running = runningChip(a, doc, now);
+    if (running) title.append(running.chip);
+    ${readOnly ? "" : "head.append(handle(idx, a.name, movable));\n    "}head.append(title);
+    ${readOnly ? "" : "if (a.orderId) head.append(refreshButton(a.orderId, a.name));"}
+    if (running) {
+      head.classList.add("has-pool-popup");
+      head.append(running.popup);
     }
     card.append(head);
     if (a.status !== "available") {
@@ -1340,7 +1393,7 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
       if (subText) content.append(el("div", "sub", subText));
       row.classList.add("has-pool-popup");
-      const detailId = "act-detail-" + (${readOnly ? "idx" : "a.orderId || idx"}) + "-" + windows.indexOf(w);
+      const detailId = "act-detail-" + (${readOnly ? "a.key || idx" : "a.orderId || idx"}) + "-" + windows.indexOf(w);
       content.setAttribute("role", "button");
       content.tabIndex = 0;
       content.setAttribute("aria-controls", detailId);
@@ -1367,10 +1420,7 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
       ${readOnly ? "" : "addPin(row,w);"}
       body.append(row);
     }
-    ${
-      readOnly
-        ? ""
-        : `
+    ${""}
     for (const b of balances) {
       const kv = el("div", "kv");
       kv.append(el("span", "", b.label));
@@ -1380,8 +1430,7 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
       if (num(b.used)) info.push(amount(b.used) + (IS_KO ? " 사용" : " used"));
       if (num(b.limit)) info.push((IS_KO ? "한도 " : "Limit ") + amount(b.limit));
       kv.append(el("span", "", info.join(" · ") || "—"));
-      if (b.canPin) addPin(kv,b);
-      body.append(kv);
+      ${readOnly ? "" : "if (b.canPin) addPin(kv,b);\n      "}body.append(kv);
       if (b.resetsAt) body.append(el("div","sub",fmtReset(b.resetsAt,false,null,now)));
     }
 
@@ -1390,7 +1439,6 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
       kv.append(el("span", "", d.label));
       kv.append(el("span", "", d.value));
       body.append(kv);
-    }`
     }
 
     if (body !== card) card.append(body);
@@ -1464,8 +1512,12 @@ function markRetained(doc, nowMs = Date.now()) {
         }
         return "slot" in r ? { ...r, slot: null } : r;
       });
+      const balances = (a.balances || []).map(b =>
+        Date.parse(b.resetsAt || "") <= nowMs ? { ...b, remaining: null, used: null, limit: null } : b);
       return {
         ...a,
+        ...(a.balances ? { balances } : {}),
+        ...(a.running === undefined ? {} : { running: null }),
         retained: true,
         canEstimate: false,
         forecastAt: null,
@@ -1537,7 +1589,8 @@ export function dashboardScript(mode: "frame" | "web"): string {
   return [
     SCRIPT_HEAD(readOnly),
     SCRIPT_CORE,
-    ...(readOnly ? [] : [FRAME_CONTROLS]),
+    RUNNING_CHIP,
+    readOnly ? WEB_CONTROLS : FRAME_CONTROLS,
     RENDER_BODY(readOnly),
     readOnly ? WEB_BRIDGE : FRAME_BRIDGE,
     DENSITY_TAIL,
