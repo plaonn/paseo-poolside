@@ -114,3 +114,15 @@ The following require live GitHub setup and execution and are intentionally **no
 4. Live `getpaseo/plugins` `validate.yml` (`node scripts/validate.ts --online --changed`) and `paseo-plugin-review` bot execution against a real PR opened by this workflow.
 5. Operator dispatch of `paseo-release-pr-recovery.yml` for `v1.0.3` (or the next live `release` event).
 6. An actual scheduled run, and upstream search results for earlier submissions.
+
+## Verify availability rather than only the merged registry PR
+
+A registry PR can merge before the public Pages deployment has finished. Before announcing that ordinary `paseo plugin update poolside` is ready, run:
+
+```sh
+node scripts/verify-registry-pin.mjs vX.Y.Z <exact-released-commit>
+```
+
+This read-only check requires the exact artifact identity returned by the actual registry; a stale pin, redirect, fetch error, or wrong tag/commit fails. If not ready, wait for the upstream publish process, then recheck. Do not force an explicit ref onto a registry installation. The user can run `paseo plugin update poolside --check` and compare the target commit before proceeding.
+
+CI and release preparation also run the pinned Paseo CLI in a disposable account-free home with plugins enabled, relay and voice disabled, and a fresh archive of the exact tracked source (no project `node_modules`). The install is successful only if `paseo plugin ls` reports Poolside running without error; CLI exit status alone is insufficient. Update the pinned CLI version deliberately as compatibility is retested.

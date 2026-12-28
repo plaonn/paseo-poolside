@@ -1,7 +1,7 @@
 name: CI
 
 # Required-check workflow for pull requests into main and for pushes to main.
-# Runs only typecheck and tests: no secrets, no release or publish steps.
+# Runs typecheck, tests and isolated runtime install: no secrets or publication.
 on:
   pull_request:
     branches: [main]
@@ -50,3 +50,11 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Install pinned Paseo runtime outside the checkout
+        if: matrix.node-version == '24'
+        run: npm install --prefix "$RUNNER_TEMP/poolside-paseo" --no-audit --no-fund @getpaseo/cli@0.22.4
+
+      - name: Install the clean tracked plugin through the actual runtime
+        if: matrix.node-version == '24'
+        run: PASEO_BIN="$RUNNER_TEMP/poolside-paseo/node_modules/.bin/paseo" bash scripts/runtime-install-smoke.sh
