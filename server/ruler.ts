@@ -170,16 +170,21 @@ function fit(
   const consistent = ranges.every(([l, u]) => u >= lo && l <= hi);
   if (!consistent) {
     const rates = checks.map((r) => r.dw / r.df);
-    // Windows that disagree widen the range; variability alone never hides the
-    // estimate. Without a positive floor there is still nothing to show.
-    if (!lo) return null;
-    lo = Math.min(
-      lo,
-      ...rates.filter((v) => v > 0),
-      ...ranges.map(([l]) => l).filter((l) => l > 0),
-    );
+    // Windows that disagree widen the range; variability never hides the
+    // estimate. A window that moved no weekly quota and cannot be rounding
+    // takes the floor to zero.
+    const stalled = rates.some((v, i) => v <= 0 && ranges[i][1] < lo);
+    lo = stalled
+      ? 0
+      : Math.min(
+          lo,
+          ...rates.filter((v) => v > 0),
+          ...ranges.map(([l]) => l).filter((l) => l > 0),
+        );
     hi = Math.min(1, Math.max(hi, ...rates, ...ranges.map(([, u]) => u)));
   }
+  // A floor below the published precision is zero, not a positive bound.
+  if (lo < 1e-5) lo = 0;
   const quality = !lo
     ? "weak"
     : consistent && !fallback && total.df >= 50 && (hi - lo) / k <= 0.25

@@ -256,3 +256,137 @@ test("a retained web page drops the active slot of both estimates", () => {
   assert.equal(ruler.slot, null);
   assert.equal(ruler.recent.slot, null);
 });
+
+test("a zero floor keeps the central estimate without inventing a floor", () => {
+  // Rounding alone reaches zero: 1pp of weekly movement over 30% of 5h use.
+  const rounding = history([[30, 1]]);
+  const early = estimate(rounding.h, rounding.last)!;
+  assert.equal(early.quality, "weak");
+  assert.equal(early.low, 0);
+  assert.equal(Math.round(early.size * 1000), Math.round((100 / 30) * 1000));
+  assert.ok(early.high > early.size);
+  assert.equal(early.anchor, null);
+  assert.equal(early.varied, undefined);
+
+  // A window that moved nothing and cannot be rounding: the floor drops to
+  // zero, the weighted centre stays.
+  const stalled = history([
+    [90, 18],
+    [90, 0],
+  ]);
+  for (const scale of [
+    estimate(stalled.h, stalled.last)!,
+    estimateRecent(stalled.h, stalled.last)!,
+  ]) {
+    assert.equal(scale.size, 10);
+    assert.equal(scale.low, 0);
+    assert.ok(scale.high >= 20);
+    assert.equal(scale.quality, "weak");
+    assert.equal(scale.varied, true);
+    assert.equal(scale.anchor, null);
+  }
+
+  // A floor already at zero (a weekly reading that rose and fell back within
+  // one window) plus a disagreeing window used to return nothing at all.
+  const dipped: History = { segments: [], count: 0 };
+  const first = now - 12 * HOUR,
+    second = now - 6 * HOUR;
+  for (const [time, f, w, start] of [
+    [first, 0, 0, first],
+    [first + 1, 60, 31, first],
+    [first + 2, 99, 1, first],
+    [second, 0, 1, second],
+    [second + 1, 20, 19, second],
+  ])
+    record(dipped, { time, f, w, fr: start + 5 * HOUR, wr: weekReset });
+  const kept = estimate(dipped, dipped.segments.at(-1)!.b)!;
+  assert.equal(Math.round(kept.size * 100), Math.round((19 / 119) * 10000));
+  assert.equal(kept.low, 0);
+  assert.equal(kept.quality, "weak");
+  assert.equal(kept.varied, true);
+  assert.equal(kept.anchor, null);
+
+  // No positive movement at all is still no evidence.
+  const none = history([
+    [50, 0],
+    [50, 0],
+  ]);
+  assert.equal(estimate(none.h, none.last), null);
+  assert.equal(estimateRecent(none.h, none.last), null);
+});
+
+test("a zero-floor estimate is drawn as uncertain with no active rail", () => {
+  const state: Store = {};
+  const fr = now + 3 * HOUR;
+  collect([report(now - HOUR, 0, 40, fr)], state, now - HOUR);
+  const view = collect([report(now, 30, 41, fr)], state, now);
+  const doc = project(view, [], now)!;
+  const ruler = doc.accounts[0].activity.rulers[0];
+  assert.ok("slotPct" in ruler);
+  assert.equal(ruler.status, "weak");
+  assert.equal(ruler.slotLow, 0);
+  assert.equal(ruler.slot, null);
+  assert.equal(buildPublicUsage(view, "remaining", now).accounts[0]
+    .activity.rulers[0].status, "weak");
+
+  const frame = runScript("en-US", now);
+  for (const estimateBasis of ["cumulative", "recent"]) {
+    frame.send({ type: "poolside", doc, estimateBasis });
+    const weekly = byClass(frame.app, "row")[1];
+    assert.equal(byClass(weekly, "row-slots")[0].textContent, "≈17.7/30 ×5h");
+    assert.ok(byClass(weekly, "cut").length > 0);
+    assert.ok(byClass(weekly, "cut").every((n) => /\bprelim\b/.test(n.className)));
+    for (const cls of ["slot", "slot-pace", "slot-rem", "stripe", "blocked"])
+      assert.equal(byClass(weekly, cls).length, 0, cls);
+    const details = text(frame.app);
+    assert.match(details, /Uncertain · 1 full 5h ≈ 3\.3pp weekly \(0–/);
+    assert.match(details, /no active window or usable share is predicted/);
+    assert.match(details, /Compare: \w+ \(uncertain\) ≈ 3\.3pp/);
+    assert.doesNotMatch(details, /usable until|Infinity|NaN|estimate withheld/);
+  }
+});
+
+test("the last trustworthy estimate survives invalid, older and stale readings", () => {
+  const { state, w, at } = sampled();
+  // A new 5h window, distinct from the last sampled one.
+  const fr = at + 4.5 * HOUR;
+  const read = (view: ReturnType<typeof collect>) => {
+    const m = view.cards[0].meters[1];
+    return [m.scale, m.recentScale].map((s) => (s ? [s.size, s.low, s.high] : null));
+  };
+  const good = read(collect([report(at + 1000, 0, w, fr)], state, at + 1000));
+  assert.deepEqual(good.map((s) => Math.round(s![0])), [15, 20]);
+
+  // The running segment contradicts itself; its samples are not evidence.
+  collect([report(at + 2000, 50, w + 10, fr)], state, at + 2000);
+  const bad = collect([report(at + 3000, 10, 1, fr)], state, at + 3000);
+  assert.equal(Object.values(state)[0].segments.at(-1)!.bad, true);
+  // The frozen prefix ends at the last accepted reading, not the contradiction.
+  const frozen = Object.values(state)[0].segments.at(-1)!.b;
+  assert.deepEqual([frozen.f, frozen.w], [50, w + 10]);
+  assert.deepEqual(read(bad), good);
+  assert.equal(bad.cards[0].meters[1].scale!.anchor, null);
+
+  // An observation older than the history keeps the ratio and no opening.
+  const older = collect([report(at, 80, w, at + 4 * HOUR)], state, at + 4000);
+  assert.deepEqual(read(older), good);
+  for (const s of [older.cards[0].meters[1].scale!, older.cards[0].meters[1].recentScale!]) {
+    assert.equal(s.anchor, null);
+    assert.equal(s.shortReset, null);
+    assert.equal(s.basis, undefined);
+  }
+
+  // Aged, with no new 5h reset: same numbers, no rail, reset left unknown.
+  const later = at + 2 * HOUR;
+  const idle = collect([report(at + 5000, 0, w, null)], state, later);
+  assert.deepEqual(read(idle), good);
+  const frame = runScript("en-US", later);
+  frame.send({ type: "poolside", doc: project(idle, [], later) });
+  assert.match(text(byClass(frame.app, "row")[0]), /Reset time unknown/);
+  assert.equal(byClass(frame.app, "slot").length, 0);
+  assert.ok(byClass(frame.app, "cut").length > 0);
+
+  // Past the weekly reset there is nothing left to describe.
+  const gone = collect([report(at + 6000, 0, w, null)], state, weekReset + 1);
+  assert.deepEqual(read(gone), [null, null]);
+});

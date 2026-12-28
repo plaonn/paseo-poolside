@@ -292,6 +292,9 @@ const SCRIPT_CORE = String.raw`const T = IS_KO ? {
   slotRounding: (lo, hi) => "0%에서 측정 · 반올림 오차 " + lo + "–" + hi + "%p",
   slotEstimateOnly: "테두리는 추정 범위이며 측정한 사용량이 아님",
   basisName: b => b === "recent" ? "최근" : "누적",
+  slotWeak: (s, hi) => "불확실 추정 · 5시간 1회분 ≈ 주간 " + s + "%p (0–" + hi + "%p)",
+  weakNoForecast: "하한이 0이라 활성 구간과 사용 가능량은 예측하지 않음",
+  uncertain: b => b + " (불확실)",
   shownBasis: (b, n, at) => "표시 기준: " + b + (n ? " · 구간 " + n + "개" : "") + (at ? " · 마지막 구간 " + at : ""),
   otherBasis: (b, s, lo, hi, n, at) => "비교: " + b + " ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)" + (n ? " · 구간 " + n + "개" : "") + (at ? " · 마지막 구간 " + at : ""),
   otherMissing: b => "비교: " + b + " 추정 없음 · 유효 표본 부족",
@@ -364,6 +367,9 @@ const SCRIPT_CORE = String.raw`const T = IS_KO ? {
   slotRounding: (lo, hi) => "Measured from a 0% opening; rounding allows " + lo + "–" + hi + "pp",
   slotEstimateOnly: "The outline is an estimate, not measured use",
   basisName: b => b === "recent" ? "Recent" : "Cumulative",
+  slotWeak: (s, hi) => "Uncertain · 1 full 5h ≈ " + s + "pp weekly (0–" + hi + "pp)",
+  weakNoForecast: "The floor is zero, so no active window or usable share is predicted",
+  uncertain: b => b + " (uncertain)",
   shownBasis: (b, n, at) => "Shown: " + b + (n ? " · " + n + (n === 1 ? " window" : " windows") : "") + (at ? " · last " + at : ""),
   otherBasis: (b, s, lo, hi, n, at) => "Compare: " + b + " ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)" + (n ? " · " + n + (n === 1 ? " window" : " windows") : "") + (at ? " · last " + at : ""),
   otherMissing: b => "Compare: no " + b + " estimate · not enough valid windows",
@@ -569,12 +575,14 @@ function validRuler(a, w, nowMs, allowWeak = false) {
   return r;
 }
 
-function weeklyEstimate(a, w, st, allowWeak = false) {
-  return validRuler(a, w, st.nowMs, allowWeak);
+// A zero floor still has a central estimate: it is drawn as uncertain, but it
+// places no active window and predicts no usable share.
+function weeklyEstimate(a, w, st) {
+  return validRuler(a, w, st.nowMs, true);
 }
 
 function isPreliminary(r) {
-  return Boolean(r && r.confidence === "preliminary");
+  return Boolean(r && (r.confidence === "preliminary" || r.status === "weak"));
 }
 
 // The ruler's own 5h window, only while this reading belongs to its current clock.
@@ -611,7 +619,7 @@ function currentSlot(a, r, weeklyUsed, nowMs) {
 // remaining 5h share f = left / 100: [used - S*(1-f), used + S*f], mirroring to
 // [R - S*f, R + S*(1-f)] in Remaining coordinates.
 function activeRange(a, r, weeklyUsed, nowMs) {
-  if (!a.canEstimate || !num(weeklyUsed)) return null;
+  if (!a.canEstimate || r.status !== "ok" || !num(weeklyUsed)) return null;
   const slot = currentSlot(a, r, weeklyUsed, nowMs);
   if (slot) {
     const start = slot.opened;
@@ -833,7 +841,7 @@ function measuredLine(a, st, tr) {
 
 // Both estimates side by side. The bar only ever draws the chosen one.
 function basisLines(a, week, st, tr) {
-  const usable = x => x && x.status === "ok" && [x.slotPct, x.slotLow, x.slotHigh].every(num);
+  const usable = x => x && (x.status === "ok" || x.status === "weak") && [x.slotPct, x.slotLow, x.slotHigh].every(num);
   const other = estimateBasis === "recent" ? "cumulative" : "recent";
   const shown = rulerForWeekly(a, week);
   const compared = rulerForWeekly(a, week, other);
@@ -844,7 +852,7 @@ function basisLines(a, week, st, tr) {
   if (usable(shown)) lines.push(tr.shownBasis(name, shown.intervals, at(shown)));
   if (usable(compared)) {
     const prelim = isPreliminary(compared);
-    lines.push(tr.otherBasis(otherName, r1(compared.slotPct), fmtBound(compared.slotLow, prelim), fmtBound(compared.slotHigh, prelim), compared.intervals, at(compared)));
+    lines.push(tr.otherBasis(compared.status === "weak" ? tr.uncertain(otherName) : otherName, r1(compared.slotPct), fmtBound(compared.slotLow, prelim), fmtBound(compared.slotHigh, prelim), compared.intervals, at(compared)));
   } else {
     lines.push(tr.otherMissing(otherName));
   }
@@ -862,7 +870,7 @@ function basisLines(a, week, st, tr) {
 // Build per-row disclosure content so each bar shows only its own hidden details.
 function poolDetails(a, pool, st, tr) {
   const fresh = a.canEstimate;
-  const estimate = pool.week && weeklyEstimate(a, pool.week, st, true);
+  const estimate = pool.week && weeklyEstimate(a, pool.week, st);
   const fiveLines = [];
   const weekLines = [];
   let prelim = false;
@@ -878,7 +886,8 @@ function poolDetails(a, pool, st, tr) {
     const r = rem != null ? estimate : null;
     if (r) {
       if (r.status === "weak") {
-        weekLines.push(tr.rulerStatus("weak"));
+        prelim = true;
+        weekLines.push(tr.slotWeak(r1(r.slotPct), r1(r.slotHigh)), tr.weakNoForecast);
       } else {
         prelim = isPreliminary(r);
         // The balance uses the same snapshot as the weekly ruler, even while idle.

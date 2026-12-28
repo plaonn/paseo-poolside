@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { FIVE, WEEK, fresh, type ViewData, type Meter } from "../shared/report";
+import {
+  FIVE,
+  WEEK,
+  fresh,
+  type ViewData,
+  type Meter,
+  type Scale,
+} from "../shared/report";
 import { hasPools, isPoolWindow, poolPairs } from "../shared/pools";
 import {
   estimate,
@@ -237,15 +244,19 @@ export function collect(
           prune(h, now);
         }
       }
-      // The measured ratio outlives a spent 5h window or an aged reading. It
-      // lasts until the weekly reset unless the history broke off.
+      // The measured ratio outlives a spent 5h window, an aged reading or an
+      // invalid one. Without a weekly reset there is no bar to put it on.
       const h = state[key];
-      if (!h || w === null || wr === null || wr <= now || observed < h.last)
-        continue;
+      if (!h || w === null || wr === null || wr <= now) continue;
       long.count = h.count;
       const point = { time: observed, f: f ?? 0, w, fr: fr ?? 0, wr };
-      long.scale = estimate(h, point);
-      long.recentScale = estimateRecent(h, point);
+      // A reading older than the history keeps the ratio, never an opening.
+      const retain = (s: Scale | null) =>
+        s && observed < h.last
+          ? { ...s, anchor: null, shortReset: null, basis: undefined }
+          : s;
+      long.scale = retain(estimate(h, point));
+      long.recentScale = retain(estimateRecent(h, point));
     }
   }
   return { checked: now, failed: false, storageError: false, cards };
