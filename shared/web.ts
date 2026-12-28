@@ -19,6 +19,8 @@ export const webSettings = defineSettings({
   schema: z.object({
     enabled: z.boolean().default(false),
     port: webPortSchema.default(DEFAULT_WEB_PORT),
+    // Lets other pages show the read-only page in a frame.
+    allowEmbed: z.boolean().default(false),
   }),
 });
 

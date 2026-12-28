@@ -30,6 +30,9 @@ const COMMON_HEADERS: Readonly<Record<string, string>> = {
 
 export const HTML_CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+// Only for the page itself, and only when the host opted in. The directive is
+// left out rather than widened: "*" does not match browser extension origins.
+export const EMBED_HTML_CSP = HTML_CSP.replace("; frame-ancestors 'none'", "");
 export const ASSET_CSP = "default-src 'none'; frame-ancestors 'none'";
 
 const HTML_BODY = Buffer.from(
@@ -74,9 +77,12 @@ function send(
   csp: string,
   headOnly: boolean,
   extraHeaders?: Record<string, string>,
+  framable = false,
 ) {
+  const { "X-Frame-Options": frameOptions, ...headers } = COMMON_HEADERS;
   res.writeHead(status, {
-    ...COMMON_HEADERS,
+    ...headers,
+    ...(!framable && { "X-Frame-Options": frameOptions }),
     "Content-Security-Policy": csp,
     "Content-Type": contentType,
     "Content-Length": String(body.byteLength),
@@ -117,7 +123,11 @@ function isLoopbackRequest(req: IncomingMessage) {
   return origin === undefined || origin.toLowerCase() === `http://${host}`;
 }
 
-export function createWebRequestHandler(readUsage: () => PublicUsageDoc) {
+export function createWebRequestHandler(
+  readUsage: () => PublicUsageDoc,
+  // Read on every request, so the setting applies without rebinding.
+  allowEmbed: () => boolean = () => false,
+) {
   return function handleRequest(req: IncomingMessage, res: ServerResponse) {
     const method = req.method ?? "";
     if (!isLoopbackRequest(req)) {
@@ -158,9 +168,20 @@ export function createWebRequestHandler(readUsage: () => PublicUsageDoc) {
     }
 
     switch (route) {
-      case "/":
-        send(res, 200, HTML_BODY, "text/html; charset=utf-8", HTML_CSP, headOnly);
+      case "/": {
+        const framable = allowEmbed();
+        send(
+          res,
+          200,
+          HTML_BODY,
+          "text/html; charset=utf-8",
+          framable ? EMBED_HTML_CSP : HTML_CSP,
+          headOnly,
+          undefined,
+          framable,
+        );
         return;
+      }
       case "/style.css":
         send(res, 200, CSS_BODY, "text/css; charset=utf-8", ASSET_CSP, headOnly);
         return;
@@ -244,14 +265,16 @@ function isValidPort(port: number, allowEphemeralPort: boolean): boolean {
 export function startWebServer(
   readUsage: () => PublicUsageDoc,
   port: number,
-  options?: { allowEphemeralPort?: boolean },
+  options?: { allowEphemeralPort?: boolean; allowEmbed?: () => boolean },
 ): Promise<RunningWebServer> {
   const allowEphemeralPort = Boolean(options?.allowEphemeralPort);
   if (!isValidPort(port, allowEphemeralPort)) {
     return Promise.reject(Object.assign(new Error("Invalid port"), { code: "EINVAL" }));
   }
 
-  const server = createServer(createWebRequestHandler(readUsage));
+  const server = createServer(
+    createWebRequestHandler(readUsage, options?.allowEmbed),
+  );
   server.requestTimeout = 10000;
   server.headersTimeout = 5000;
   server.keepAliveTimeout = 5000;
@@ -300,6 +323,7 @@ export function createWebController(
   let active: RunningWebServer | null = null;
   let configuredPort: number | null = null;
   let disposed = false;
+  let allowEmbed = false;
   let current: WebStatus = {
     enabled: false,
     listening: false,
@@ -315,8 +339,14 @@ export function createWebController(
     if (prev) await prev.close();
   }
 
-  function apply(config: WebSettingsValues | null): Promise<WebStatus> {
+  function apply(
+    config:
+      | (Omit<WebSettingsValues, "allowEmbed"> & { allowEmbed?: boolean })
+      | null,
+  ): Promise<WebStatus> {
     const run = async (): Promise<WebStatus> => {
+      // Anything but an explicit, valid opt-in refuses framing.
+      allowEmbed = config?.allowEmbed === true;
       if (disposed) {
         await stopActive();
         current = { enabled: false, listening: false, port: null, error: null };
@@ -360,6 +390,7 @@ export function createWebController(
       try {
         const started = await startWebServer(readUsage, config.port, {
           allowEphemeralPort,
+          allowEmbed: () => allowEmbed,
         });
         if (disposed) {
           await started.close();
