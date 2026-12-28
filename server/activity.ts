@@ -6,7 +6,7 @@
 // There is no timer. Listings run through the SDK API of the lifecycle hook or
 // plugin RPC that asked for them, and finish before that call returns: the API
 // is never kept, and no subscription is opened.
-import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHookContext } from "@getpaseo/plugin/server";
 import type {
   ActivitySnapshot,
   Running,
@@ -18,7 +18,7 @@ export const ACTIVITY_REREAD_MS = 60000;
 const PAGE = 200;
 const MAX_PAGES = 25;
 
-export type ActivityApi = Pick<PaseoApi, "agents" | "workspaces">;
+export type ActivityApi = Pick<PluginHookContext["paseo"], "agents" | "workspaces">;
 
 type Json = Record<string, unknown>;
 const record = (v: unknown): v is Json => typeof v === "object" && v !== null;
