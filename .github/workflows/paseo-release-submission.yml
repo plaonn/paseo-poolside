@@ -82,6 +82,13 @@ jobs:
         working-directory: release-checkout
         run: npm test
 
+      - name: Install pinned Paseo runtime outside the release checkout
+        run: npm install --prefix "$RUNNER_TEMP/poolside-paseo" --no-audit --no-fund @getpaseo/cli@0.22.4
+
+      - name: Verify the exact release through the actual Paseo runtime
+        working-directory: release-checkout
+        run: PASEO_BIN="$RUNNER_TEMP/poolside-paseo/node_modules/.bin/paseo" bash ../scripts/runtime-install-smoke.sh
+
       - name: Re-verify tag stability and inspect upstream getpaseo/plugins
         id: prepare
         env:
