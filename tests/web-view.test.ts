@@ -85,6 +85,7 @@ test("webSettings defaults to disabled on an unprivileged port and validates por
   assert.deepEqual(webSettings.schema.parse({}), {
     enabled: false,
     port: DEFAULT_WEB_PORT,
+    allowEmbed: false,
   });
   assert.deepEqual(
     webSettings.schema.parse({
@@ -92,7 +93,7 @@ test("webSettings defaults to disabled on an unprivileged port and validates por
       port: 8123,
       host: "0.0.0.0",
     }),
-    { enabled: true, port: 8123 },
+    { enabled: true, port: 8123, allowEmbed: false },
   );
   for (const bad of [0, -1, 80, 443, 1023, 65536, 4787.5, "4787"]) {
     assert.equal(webPortSchema.safeParse(bad).success, false, String(bad));

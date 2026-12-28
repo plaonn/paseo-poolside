@@ -34,6 +34,9 @@ export const webMessages = defineTranslations({
       enableHint:
         "Serves an anonymized usage page and /usage.json on 127.0.0.1 only using the plugin's in-memory readings. Off by default.",
       port: "Loopback port",
+      embed: "Allow embedding in other pages",
+      embedHint:
+        "Lets any website or browser extension show the read-only page in a frame, including a public address that forwards to it. Embedding pages cannot read its contents. Off by default.",
       portHint: `Unprivileged port (${MIN_WEB_PORT}–${MAX_WEB_PORT}) on ${WEB_HOST}.`,
       portInvalid: `Enter a port number from ${MIN_WEB_PORT} to ${MAX_WEB_PORT}.`,
       applyPort: "Apply port",
@@ -53,6 +56,9 @@ export const webMessages = defineTranslations({
       enableHint:
         "플러그인의 메모리 수집 결과만으로 127.0.0.1에서 익명화된 사용량 페이지와 /usage.json을 제공합니다. 기본값은 꺼짐입니다.",
       port: "루프백 포트",
+      embed: "다른 페이지에 삽입 허용",
+      embedHint:
+        "모든 웹사이트와 브라우저 확장이 읽기 전용 페이지를 프레임에 표시할 수 있게 합니다. 이 서버로 연결한 공개 주소에도 적용됩니다. 삽입한 페이지는 내용을 읽을 수 없습니다. 기본값은 꺼짐입니다.",
       portHint: `${WEB_HOST}에서 사용할 비특권 포트(${MIN_WEB_PORT}–${MAX_WEB_PORT}).`,
       portInvalid: `${MIN_WEB_PORT}부터 ${MAX_WEB_PORT} 사이의 포트 번호를 입력하세요.`,
       applyPort: "포트 적용",
@@ -171,6 +177,18 @@ export function WebViewSettings() {
               onValueChange={(enabled) =>
                 void settings.save(
                   { ...settings.values, enabled },
+                  settings.revision,
+                )
+              }
+            />
+            <SettingsSwitch
+              label={t("embed")}
+              hint={t("embedHint")}
+              value={settings.values.allowEmbed}
+              disabled={settings.saving}
+              onValueChange={(allowEmbed) =>
+                void settings.save(
+                  { ...settings.values, allowEmbed },
                   settings.revision,
                 )
               }
