@@ -113,11 +113,16 @@ export function Panel({
     displaySettings.status === "ready"
       ? displaySettings.values.displayAs
       : "remaining";
+  const estimateBasis =
+    displaySettings.status === "ready"
+      ? displaySettings.values.estimateBasis
+      : "cumulative";
   useEffect(() => {
     if (!ready || !snapshot) return;
     post({
       doc: project(snapshot, overrides, Date.now()),
       displayAs,
+      estimateBasis,
       colors: theme.colors,
       failed: snapshot.failed,
       pinsReady: !!overrides,
@@ -129,6 +134,7 @@ export function Panel({
     ready,
     overrides,
     displayAs,
+    estimateBasis,
     theme.colors,
     selection.status,
     refreshing,

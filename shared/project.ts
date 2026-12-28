@@ -1,32 +1,20 @@
 import { KNOWN_SOURCES } from "./public-labels";
-import { WEEK, SKEW, fresh, type Meter, type ViewData } from "./report";
+import {
+  WEEK,
+  SKEW,
+  fresh,
+  type Meter,
+  type Scale,
+  type ViewData,
+} from "./report";
 
 export const iso = (t: number | null | undefined) =>
   typeof t === "number" && Number.isFinite(t) ? new Date(t).toISOString() : null;
 
 export const round = (n: number) => Math.round(n * 1000) / 1000;
 
-export function buildRuler(
-  meter: Meter,
-  weeklyId: string,
-  fiveHourId: string | undefined,
-  expired: boolean,
-  slotLive: boolean,
-) {
-  const s = expired ? null : meter.scale;
-  const ids = { weeklyId, ...(fiveHourId !== undefined && { fiveHourId }) };
-  if (!s) {
-    return {
-      ...ids,
-      status: (fiveHourId
-        ? meter.count
-          ? "insufficient"
-          : "unavailable"
-        : "unpaired") as "insufficient" | "unavailable" | "unpaired",
-    };
-  }
+function scaleFields(s: Scale, slotLive: boolean) {
   return {
-    ...ids,
     status: (s.quality === "weak" ? "weak" : "ok") as "weak" | "ok",
     confidence: s.quality,
     slotPct: round(s.size),
@@ -41,7 +29,39 @@ export function buildRuler(
             openedHigh: round(s.openHigh!),
             ...(s.basis && { basis: s.basis }),
           },
+    ...(s.intervals !== undefined && { intervals: s.intervals }),
+    ...(s.through !== undefined && { through: iso(s.through) }),
+    ...(s.varied && { varied: true }),
   };
+}
+
+// The top-level values are always the cumulative estimate. `recent` is the
+// optional recent-window estimate; the renderer picks one by `estimateBasis`.
+export function buildRuler(
+  meter: Meter,
+  weeklyId: string,
+  fiveHourId: string | undefined,
+  expired: boolean,
+  slotLive: boolean,
+) {
+  const s = expired ? null : meter.scale;
+  const recent =
+    !expired && meter.recentScale
+      ? { recent: scaleFields(meter.recentScale, slotLive) }
+      : {};
+  const ids = { weeklyId, ...(fiveHourId !== undefined && { fiveHourId }) };
+  if (!s) {
+    return {
+      ...ids,
+      status: (fiveHourId
+        ? meter.count
+          ? "insufficient"
+          : "unavailable"
+        : "unpaired") as "insufficient" | "unavailable" | "unpaired",
+      ...recent,
+    };
+  }
+  return { ...ids, ...scaleFields(s, slotLive), ...recent };
 }
 
 // The one view model: the panel renders it, and the web view publishes an
