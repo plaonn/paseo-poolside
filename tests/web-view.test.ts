@@ -505,6 +505,7 @@ test("HTTP server enforces loopback bind, headers, CSP, no-store, allowed method
     updatedAt: null,
     failed: false,
     displayAs: "remaining",
+    estimateBasis: "cumulative",
     accounts: [],
   });
 

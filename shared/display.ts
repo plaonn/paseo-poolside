@@ -5,6 +5,10 @@ import { z } from "zod";
 export const displayAsSchema = z.enum(["remaining", "used"]);
 export type DisplayAs = z.infer<typeof displayAsSchema>;
 
+// Which 5h-to-weekly estimate the bars use. Never switched automatically.
+export const estimateBasisSchema = z.enum(["cumulative", "recent"]);
+export type EstimateBasis = z.infer<typeof estimateBasisSchema>;
+
 export const display = defineSettings({
   id: "poolside-display",
   scope: "host",
@@ -12,6 +16,7 @@ export const display = defineSettings({
   schema: z.object({
     inline: z.boolean().default(false),
     displayAs: displayAsSchema.default("remaining"),
+    estimateBasis: estimateBasisSchema.default("cumulative"),
   }),
 });
 

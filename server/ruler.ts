@@ -78,27 +78,61 @@ function probe(chain: Segment[]): Probe {
 function bounds({ df, dw, qf, qw }: Probe) {
   return [Math.max(0, dw - qw) / (df + qf), Math.min(1, (dw + qw) / (df - qf))];
 }
+// A "recent" interval is a normal (never contradicted), valid window that used
+// at least this much 5h quota. Smaller windows are dominated by rounding.
+const RECENT_MIN_DF = 10;
+const RECENT_INTERVALS = 3;
+function qualifies(r: Probe) {
+  return !(r.df <= r.qf || r.dw < -r.qw || (r.df < 10 && r.dw <= 0));
+}
+// A contradicted latest window is no evidence, not even its frozen prefix.
+// Earlier windows still carry the long-term scale.
+const sampled = (h: History) =>
+  h.segments.at(-1)?.bad ? h.segments.slice(0, -1) : h.segments;
+
+// Cumulative: every valid window kept in the history.
 export function estimate(h: History, p: Point): Scale | null {
+  return fit(h, p, () => true);
+}
+// Recent: the last few qualifying windows only, weighted the same way. It is
+// never blended with, or substituted by, the cumulative value.
+export function estimateRecent(h: History, p: Point): Scale | null {
+  const recent = new Set(
+    sampled(h)
+      .filter((s) => {
+        const r = probe([s]);
+        return !s.bad && r.df >= RECENT_MIN_DF && qualifies(r);
+      })
+      .slice(-RECENT_INTERVALS),
+  );
+  return fit(h, p, (s) => recent.has(s));
+}
+function fit(
+  h: History,
+  p: Point,
+  include: (s: Segment) => boolean,
+): Scale | null {
   // Telescope rounding uncertainty only across continuous weekly readings.
   const chains: Segment[][] = [],
     checks: Probe[] = [],
-    prefixes: Probe[] = [];
+    prefixes: Probe[] = [],
+    used: Segment[] = [],
+    contradicted: Segment[] = [];
   let chain: Segment[] = [];
-  // A contradicted latest window is no evidence, not even its frozen prefix.
-  // Earlier windows still carry the long-term scale.
-  const sampled = h.segments.at(-1)?.bad ? h.segments.slice(0, -1) : h.segments;
-  for (const s of sampled) {
+  for (const s of sampled(h)) {
     const r = probe([s]);
-    if (r.df <= r.qf || r.dw < -r.qw || (r.df < 10 && r.dw <= 0)) {
+    if (!include(s) || !qualifies(r)) {
       if (r.df !== 0 || r.dw !== 0 || s.bad) chain = [];
       continue;
     }
     if (s.bad) {
       prefixes.push(r);
+      contradicted.push(s);
       chain = [];
       continue;
     }
     checks.push(r);
+    used.push(s);
     const prev = chain.at(-1);
     if (
       !prev ||
@@ -117,6 +151,7 @@ export function estimate(h: History, p: Point): Scale | null {
   if (fallback) {
     parts.push(...prefixes);
     checks.push(...prefixes);
+    used.push(...contradicted);
   }
   const total = parts.reduce(
     (v, r) => ({
@@ -135,11 +170,15 @@ export function estimate(h: History, p: Point): Scale | null {
   const consistent = ranges.every(([l, u]) => u >= lo && l <= hi);
   if (!consistent) {
     const rates = checks.map((r) => r.dw / r.df);
-    const min = Math.min(...rates),
-      max = Math.max(...rates);
-    if (!lo || min <= 0 || max / min > 1.5) return null;
-    lo = Math.min(lo, min, ...ranges.map(([l]) => l).filter((l) => l > 0));
-    hi = Math.min(1, Math.max(hi, max, ...ranges.map(([, u]) => u)));
+    // Windows that disagree widen the range; variability alone never hides the
+    // estimate. Without a positive floor there is still nothing to show.
+    if (!lo) return null;
+    lo = Math.min(
+      lo,
+      ...rates.filter((v) => v > 0),
+      ...ranges.map(([l]) => l).filter((l) => l > 0),
+    );
+    hi = Math.min(1, Math.max(hi, ...rates, ...ranges.map(([, u]) => u)));
   }
   const quality = !lo
     ? "weak"
@@ -153,6 +192,9 @@ export function estimate(h: History, p: Point): Scale | null {
     quality,
     anchor: null,
     shortReset: null,
+    intervals: used.length,
+    through: Math.max(...used.map((s) => s.b.time)),
+    ...(!consistent && { varied: true }),
   };
   const s = h.segments.at(-1);
   // A full window stops the segment, but its measured opening still holds.

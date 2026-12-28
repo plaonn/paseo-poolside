@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { FIVE, WEEK, fresh, type ViewData, type Meter } from "../shared/report";
 import { hasPools, isPoolWindow, poolPairs } from "../shared/pools";
-import { estimate, record, prune, type History } from "./ruler";
+import {
+  estimate,
+  estimateRecent,
+  record,
+  prune,
+  type History,
+} from "./ruler";
 
 const order = new Map([
   ["claude", 0],
@@ -237,13 +243,9 @@ export function collect(
       if (!h || w === null || wr === null || wr <= now || observed < h.last)
         continue;
       long.count = h.count;
-      long.scale = estimate(h, {
-        time: observed,
-        f: f ?? 0,
-        w,
-        fr: fr ?? 0,
-        wr,
-      });
+      const point = { time: observed, f: f ?? 0, w, fr: fr ?? 0, wr };
+      long.scale = estimate(h, point);
+      long.recentScale = estimateRecent(h, point);
     }
   }
   return { checked: now, failed: false, storageError: false, cards };

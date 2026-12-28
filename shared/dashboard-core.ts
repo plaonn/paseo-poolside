@@ -94,8 +94,8 @@ const COMMON_CSS = String.raw`  :root {
   .stale-body .kv:first-child { margin-top: 0; }
   .stale-body .bar i { background: var(--dim); }
   .row.reset-passed { opacity: 0.78; }
-  .meter { position: relative; display: block; transform-origin: top left; }
-  .meter.has-ruler { padding-bottom: 6px; }
+  .meter { position: relative; display: block; transform-origin: top left; padding-bottom: 6px; }
+  .row.aged .bar > i:first-child { opacity: 0.55; }
   .meter .bar { position: relative; z-index: 1; }
   .bar.has-active-slot > i:first-child { opacity: 0.72; }
   .bar i.notch { position: absolute; top: 0; height: 2px; width: 2px; margin-left: -1px;
@@ -256,7 +256,7 @@ const poolRank = (k) => { const i = POOL_PRIORITY.indexOf(k); return i < 0 ? POO
 const poolKind = (id) => { const m = POOL_ID.exec(id || ""); return m ? m[2] : ""; };
 const agyOrder = (w) => { const m = POOL_ID.exec(w.id); return poolRank(m[1]) * 2 + (m[2] === "weekly" ? 1 : 0); };
 const IS_KO = (navigator.language || "").toLowerCase().startsWith("ko");
-let lastDoc = null, displayAs = "remaining";
+let lastDoc = null, displayAs = "remaining", estimateBasis = "cumulative";
 const openPools = new Set();
 function closePoolPopups() {
   openPools.clear();
@@ -291,6 +291,16 @@ const SCRIPT_CORE = String.raw`const T = IS_KO ? {
   slotSpentUnknown: "이번 5시간 소진 · 주간 사용량 미측정",
   slotRounding: (lo, hi) => "0%에서 측정 · 반올림 오차 " + lo + "–" + hi + "%p",
   slotEstimateOnly: "테두리는 추정 범위이며 측정한 사용량이 아님",
+  basisName: b => b === "recent" ? "최근" : "누적",
+  shownBasis: (b, n, at) => "표시 기준: " + b + (n ? " · 구간 " + n + "개" : "") + (at ? " · 마지막 구간 " + at : ""),
+  otherBasis: (b, s, lo, hi, n, at) => "비교: " + b + " ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)" + (n ? " · 구간 " + n + "개" : "") + (at ? " · 마지막 구간 " + at : ""),
+  otherMissing: b => "비교: " + b + " 추정 없음 · 유효 표본 부족",
+  basisDiff: (d) => "최근 − 누적: " + d + "%p",
+  basisDiverged: "비교값이 표시 범위 밖 · 실제 값의 불확실성이 표시 범위보다 클 수 있음",
+  varied: b => b + " 구간 간 비율 차이가 커 범위를 넓힘",
+  basisMissing: b => b + " 추정 보류 · 유효 표본 부족",
+  agedReading: age => "이전 측정 (" + age + ")",
+  resetUnknown: "재설정 시각 미확인",
   limitedDetail: (early, range) => "주간 한도로 제한" + (range ? " (실사용 " + range + ")" : "") + (early ? " · 주간 리셋 전까지" : ""),
   rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + "회",
   rowSlotsTip: (left, total, mode) => mode === "measured"
@@ -353,6 +363,16 @@ const SCRIPT_CORE = String.raw`const T = IS_KO ? {
   slotSpentUnknown: "This 5h is used up: weekly usage not measured",
   slotRounding: (lo, hi) => "Measured from a 0% opening; rounding allows " + lo + "–" + hi + "pp",
   slotEstimateOnly: "The outline is an estimate, not measured use",
+  basisName: b => b === "recent" ? "Recent" : "Cumulative",
+  shownBasis: (b, n, at) => "Shown: " + b + (n ? " · " + n + (n === 1 ? " window" : " windows") : "") + (at ? " · last " + at : ""),
+  otherBasis: (b, s, lo, hi, n, at) => "Compare: " + b + " ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)" + (n ? " · " + n + (n === 1 ? " window" : " windows") : "") + (at ? " · last " + at : ""),
+  otherMissing: b => "Compare: no " + b + " estimate · not enough valid windows",
+  basisDiff: (d) => "Recent − Cumulative: " + d + "pp",
+  basisDiverged: "The other estimate is outside the shown range; real uncertainty may be wider",
+  varied: b => b + " windows disagree, so the range is wider",
+  basisMissing: b => b + " estimate withheld · not enough valid windows",
+  agedReading: age => "Earlier reading (" + age + ")",
+  resetUnknown: "Reset time unknown",
   limitedDetail: (early, range) => "Capped by weekly quota" + (early ? " until weekly reset" : "") + (range ? " (" + range + " usable)" : ""),
   rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + " ×5h",
   rowSlotsTip: (left, total, mode) => mode === "measured"
@@ -516,12 +536,22 @@ function accountRulers(a) {
   return act.ruler ? [act.ruler] : [];
 }
 
-function rulerForWeekly(a, w) {
+// The ruler holding the chosen estimate. Never falls back to the other one.
+function onBasis(r, basis) {
+  if (!r || basis !== "recent") return r;
+  const { weeklyId, fiveHourId, recent } = r;
+  const ids = { weeklyId, ...(fiveHourId !== undefined && { fiveHourId }) };
+  if (recent) return { ...ids, ...recent };
+  if (r.status === "ok" || r.status === "weak") return { ...ids, status: "insufficient", missing: true };
+  return r;
+}
+
+function rulerForWeekly(a, w, basis = estimateBasis) {
   if (!w || w.durationSeconds !== WEEK_S || !w.id) return null;
   if ((a.windows || []).filter(x => x && x.id === w.id).length !== 1) return null;
   const list = accountRulers(a);
   const byId = list.filter(r => r && r.weeklyId === w.id);
-  if (byId.length === 1) return byId[0];
+  if (byId.length === 1) return onBasis(byId[0], basis);
   if (byId.length > 1) return null;
   // Single account-level status object (e.g. {status: "insufficient"}) without weeklyId
   if (list.length === 1 && list[0] && !list[0].weeklyId && list[0].status && list[0].status !== "ok") {
@@ -690,7 +720,8 @@ function accountPools(a, windows) {
 function activityMeter(bar, a, w, remaining, st, tone = "", limit = null, usedMode = false, usedPct = null) {
   const e = a.canEstimate ? fiveHourElapsed(w, st.nowMs) : null;
   const r = num(remaining) ? weeklyEstimate(a, w, st) : null;
-  if (e == null && !r && !limit) return bar;
+  // Every bar gets the same box, so pixel snapping and spacing do not depend on
+  // whether there is anything to overlay.
   const meter = el("div", "meter");
   meter.append(bar);
   const used = num(usedPct) ? usedPct : (num(remaining) ? 100 - remaining : null);
@@ -800,6 +831,34 @@ function measuredLine(a, st, tr) {
   return at ? tr.measured(at, ago(st.nowMs - Date.parse(iso), tr), !READ_ONLY && !a.canEstimate && Boolean(a.orderId)) : tr.notMeasured;
 }
 
+// Both estimates side by side. The bar only ever draws the chosen one.
+function basisLines(a, week, st, tr) {
+  const usable = x => x && x.status === "ok" && [x.slotPct, x.slotLow, x.slotHigh].every(num);
+  const other = estimateBasis === "recent" ? "cumulative" : "recent";
+  const shown = rulerForWeekly(a, week);
+  const compared = rulerForWeekly(a, week, other);
+  if (!usable(shown) && !usable(compared)) return [];
+  const at = x => x.through ? fmtUpdatedTooltip(x.through, st.nowMs, tr) : null;
+  const name = tr.basisName(estimateBasis), otherName = tr.basisName(other);
+  const lines = [];
+  if (usable(shown)) lines.push(tr.shownBasis(name, shown.intervals, at(shown)));
+  if (usable(compared)) {
+    const prelim = isPreliminary(compared);
+    lines.push(tr.otherBasis(otherName, r1(compared.slotPct), fmtBound(compared.slotLow, prelim), fmtBound(compared.slotHigh, prelim), compared.intervals, at(compared)));
+  } else {
+    lines.push(tr.otherMissing(otherName));
+  }
+  if (usable(shown) && usable(compared)) {
+    const [recent, total] = estimateBasis === "recent" ? [shown, compared] : [compared, shown];
+    const diff = Math.round((recent.slotPct - total.slotPct) * 10) / 10;
+    lines.push(tr.basisDiff(diff > 0 ? "+" + diff : diff < 0 ? "−" + -diff : "0"));
+    if (compared.slotPct < shown.slotLow || compared.slotPct > shown.slotHigh) lines.push(tr.basisDiverged);
+  }
+  if (usable(shown) && shown.varied) lines.push(tr.varied(name));
+  if (usable(compared) && compared.varied) lines.push(tr.varied(otherName));
+  return lines;
+}
+
 // Build per-row disclosure content so each bar shows only its own hidden details.
 function poolDetails(a, pool, st, tr) {
   const fresh = a.canEstimate;
@@ -845,7 +904,12 @@ function poolDetails(a, pool, st, tr) {
       }
     } else if (!pool.week.expired) {
       const rawRuler = rulerForWeekly(a, pool.week);
-      if (rawRuler && rawRuler.status) weekLines.push(tr.rulerStatus(rawRuler.status));
+      if (rawRuler && rawRuler.missing) weekLines.push(tr.basisMissing(tr.basisName(estimateBasis)));
+      else if (rawRuler && rawRuler.status) weekLines.push(tr.rulerStatus(rawRuler.status));
+    }
+    if (rem != null && !pool.week.expired) {
+      const compare = basisLines(a, pool.week, st, tr);
+      if (compare.length) weekLines.push(...compare, measuredLine(a, st, tr));
     }
   }
   return {
@@ -1341,9 +1405,14 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
       const resetPassed = w.expired;
       // Every bar opens a popup. Aged or otherwise empty ones say when they were measured.
       const detail = rowDetails.get(w) || { lines: [], prelim: false, limit: null };
-      if (!a.canEstimate || !detail.lines.length) detail.lines.push(measuredLine(a, actSt, T));
+      const measured = measuredLine(a, actSt, T);
+      if ((!a.canEstimate || !detail.lines.length) && !detail.lines.includes(measured)) detail.lines.push(measured);
       const limit = detail.limit;
-      const row = el("div", resetPassed ? "row reset-passed" : "row");
+      // An available reading that is too old to be current: its values are the
+      // last measurement, not a running window.
+      const measuredMs = Date.parse(a.observedAt || a.successfulAt || "");
+      const aged = !staleCard && !a.canEstimate && !resetPassed && Number.isFinite(measuredMs);
+      const row = el("div", resetPassed ? "row reset-passed" : aged ? "row aged" : "row");
       if (w.id && row.setAttribute) row.setAttribute("data-window-id", w.id);
       const top = el("div", "row-top");
       const left = el("span", "row-left");
@@ -1389,8 +1458,12 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
         }
       }
 
-      content.append(!resetPassed ? activityMeter(bar, a, w, rem, actSt, tone, limit, usedMode, used) : bar);
-      const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
+      content.append(activityMeter(bar, a, w, resetPassed ? null : rem, actSt, tone, resetPassed ? null : limit, usedMode, used));
+      const subText = [
+        aged ? T.agedReading(ago(now - measuredMs)) : "",
+        !resetPassed && !w.resetsAt && w.durationSeconds === FIVE_HOUR_S ? T.resetUnknown : "",
+        fmtReset(w.resetsAt, rem === 0, pace, now),
+      ].filter(Boolean).join(" · ");
       if (subText) content.append(el("div", "sub", subText));
       row.classList.add("has-pool-popup");
       const detailId = "act-detail-" + (${readOnly ? "a.key || idx" : "a.orderId || idx"}) + "-" + windows.indexOf(w);
@@ -1466,6 +1539,7 @@ const FRAME_BRIDGE = String.raw`window.addEventListener("message", ({data}) => {
     for (const [k,v] of Object.entries(colors)) document.documentElement.style.setProperty("--"+k,v);
   }
   if (data.displayAs === "used" || data.displayAs === "remaining") displayAs = data.displayAs;
+  if (data.estimateBasis === "cumulative" || data.estimateBasis === "recent") estimateBasis = data.estimateBasis;
   if ("pinsReady" in data) pinsReady = data.pinsReady;
   if ("pinSaved" in data) pinPending = false;
   if ("refreshBusy" in data) refreshBusy = !!data.refreshBusy;
@@ -1510,7 +1584,8 @@ function markRetained(doc, nowMs = Date.now()) {
             status: r.fiveHourId ? "unavailable" : "unpaired",
           };
         }
-        return "slot" in r ? { ...r, slot: null } : r;
+        const unslot = x => "slot" in x ? { ...x, slot: null } : x;
+        return r.recent ? { ...unslot(r), recent: unslot(r.recent) } : unslot(r);
       });
       const balances = (a.balances || []).map(b =>
         Date.parse(b.resetsAt || "") <= nowMs ? { ...b, remaining: null, used: null, limit: null } : b);
@@ -1540,6 +1615,9 @@ async function poll() {
     }
     if (data.displayAs === "used" || data.displayAs === "remaining") {
       displayAs = data.displayAs;
+    }
+    if (data.estimateBasis === "cumulative" || data.estimateBasis === "recent") {
+      estimateBasis = data.estimateBasis;
     }
     render(data);
   } catch {

@@ -1,5 +1,5 @@
 import type { Running } from "./activity";
-import type { DisplayAs } from "./display";
+import type { DisplayAs, EstimateBasis } from "./display";
 import { hasPools, isPoolWindow, poolId, poolLabel } from "./pools";
 import { inCardOrder, iso, projectAccounts, type buildRuler } from "./project";
 import {
@@ -70,6 +70,9 @@ export type PublicUsageDoc = {
   updatedAt: string | null;
   failed: boolean;
   displayAs: DisplayAs;
+  // Optional: the host's choice between each ruler's top-level
+  // (cumulative) values and its `recent` values.
+  estimateBasis?: EstimateBasis;
   accounts: PublicAccount[];
   activity?: { sampledAt: string | null };
 };
@@ -119,6 +122,7 @@ export function buildPublicUsage(
   data: ViewData,
   displayAs: DisplayAs = "remaining",
   now = data.checked ?? Date.now(),
+  estimateBasis: EstimateBasis = "cumulative",
 ): PublicUsageDoc {
   const mode: DisplayAs = displayAs === "used" ? "used" : "remaining";
   if (data.checked === null) {
@@ -127,6 +131,7 @@ export function buildPublicUsage(
       updatedAt: null,
       failed: Boolean(data.failed),
       displayAs: mode,
+      estimateBasis,
       accounts: [],
     };
   }
@@ -266,6 +271,7 @@ export function buildPublicUsage(
     updatedAt: iso(data.checked),
     failed: Boolean(data.failed),
     displayAs: mode,
+    estimateBasis,
     accounts: inCardOrder(numbered, data.order).map(({ account }) => account),
     ...(data.activity && {
       activity: { sampledAt: iso(data.activity.sampledAt) },

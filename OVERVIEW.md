@@ -6,6 +6,7 @@ The server plugin polls the host's Paseo CLI every minute and pairs unambiguous 
 
 - Selecting **Poolside (Header)** or **Poolside (Footer)** opens the **Poolside** dialog over the current workspace (a centered dialog on desktop and a bottom sheet on narrow screens).
 - **Percentages** default to **Remaining** and can be switched to **Used** from the gear menu in the dialog header. In **Used** mode, fills, five-hour pace markers, weekly scales, and active five-hour slots mirror left-to-right from 0% to 100%, and any five-hour tail blocked by the weekly quota cap is hatched so usable headroom keeps the normal track look.
+- **Forecast** in the same gear menu picks the **Cumulative** (default) or **Recent** (last three qualifying five-hour windows) estimate for the weekly scale; row details show both.
 - **One-line summary** fits multiple pools side by side in the sidebar when space permits, while the default layout aligns each pool on its own row with fixed percentage and period slots.
 - Pin icons in the **Poolside** dialog choose which windows and balances appear in Poolside's sidebar entries without affecting built-in Paseo usage pins. Drag handles or keyboard arrow keys reorder cards for all clients on the host.
 
