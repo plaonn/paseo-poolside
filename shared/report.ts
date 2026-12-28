@@ -13,6 +13,12 @@ export const scale = z.object({
   basis: z.enum(["measured", "derived"]).optional(),
   anchor: z.number().nullable(),
   shortReset: z.number().nullable(),
+  // Optional: evidence behind this estimate. `intervals` 5h windows,
+  // the latest ending at `through`; `varied` when they disagreed beyond
+  // rounding and the range was widened.
+  intervals: z.number().int().positive().optional(),
+  through: z.number().optional(),
+  varied: z.boolean().optional(),
 });
 export type Scale = z.infer<typeof scale>;
 export const cardKey = z.string().regex(/^[a-f0-9]{64}$/);
@@ -34,6 +40,8 @@ const meter = z.object({
   reset: z.number().nullable(),
   used: z.number().nullable(),
   scale: scale.nullable(),
+  // Optional: the same ratio from recent windows only.
+  recentScale: scale.nullable().optional(),
   count: z.number(),
 });
 export type Meter = z.infer<typeof meter>;

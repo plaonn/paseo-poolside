@@ -9,6 +9,7 @@ import {
   display,
   pins,
   type DisplayAs,
+  type EstimateBasis,
 } from "./shared/display";
 import { buildPublicUsage } from "./shared/public-view";
 import { readWebStatus, webSettings } from "./shared/web";
@@ -75,12 +76,15 @@ export default function contribute(server: PluginServerContext) {
   );
   const order = openOrder(dir);
   let displayAs: DisplayAs = "remaining";
+  let estimateBasis: EstimateBasis = "cumulative";
   let sawDisplayEvent = false;
   let sawWebEvent = false;
   const applyDisplay = (
     state: Awaited<ReturnType<typeof displayConfig.read>>,
   ) => {
     displayAs = state.status === "ready" ? state.values.displayAs : "remaining";
+    estimateBasis =
+      state.status === "ready" ? state.values.estimateBasis : "cumulative";
   };
   // The one source both surfaces show: the panel over RPC, the web view over an
   // anonymized copy.
@@ -125,7 +129,7 @@ export default function contribute(server: PluginServerContext) {
   );
   const web = createWebController(() =>
     // The projection drops account labels; details pass only its allowlist.
-    buildPublicUsage(view(true), displayAs, Date.now()),
+    buildPublicUsage(view(true), displayAs, Date.now(), estimateBasis),
   );
   const applyWeb = (state: Awaited<ReturnType<typeof webConfig.read>>) =>
     web.apply(state.status === "ready" ? state.values : null);

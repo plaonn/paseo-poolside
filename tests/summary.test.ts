@@ -201,17 +201,28 @@ test("display settings default to per-pool rows and remaining percentages", () =
   assert.deepEqual(display.schema.parse({}), {
     inline: false,
     displayAs: "remaining",
+    estimateBasis: "cumulative",
   });
   assert.deepEqual(display.schema.parse({ inline: true }), {
     inline: true,
     displayAs: "remaining",
+    estimateBasis: "cumulative",
   });
   assert.deepEqual(display.schema.parse({ inline: true, displayAs: "used" }), {
     inline: true,
     displayAs: "used",
+    estimateBasis: "cumulative",
   });
   assert.equal(display.schema.safeParse({ inline: "false" }).success, false);
   assert.equal(display.schema.safeParse({ displayAs: "left" }).success, false);
+  assert.equal(
+    display.schema.parse({ estimateBasis: "recent" }).estimateBasis,
+    "recent",
+  );
+  assert.equal(
+    display.schema.safeParse({ estimateBasis: "auto" }).success,
+    false,
+  );
 });
 
 test("both layouts receive complete labels for single and paired periods", () => {

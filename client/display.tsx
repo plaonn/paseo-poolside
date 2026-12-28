@@ -20,6 +20,7 @@ import {
   autoRefresh,
   display,
   type DisplayAs,
+  type EstimateBasis,
 } from "../shared/display";
 import { WebViewSettings } from "./web-settings";
 
@@ -34,6 +35,9 @@ export const messages = defineTranslations({
       displayAs: "Percentages",
       remaining: "Remaining",
       used: "Used",
+      estimateBasis: "Forecast",
+      cumulative: "Cumulative",
+      recent: "Recent",
       sidebar: "Sidebar",
       inline: "One-line summary",
       pluginSettings: "Plugin settings",
@@ -58,6 +62,9 @@ export const messages = defineTranslations({
       displayAs: "백분율",
       remaining: "남음",
       used: "사용됨",
+      estimateBasis: "예측 기준",
+      cumulative: "누적",
+      recent: "최근",
       sidebar: "사이드바",
       inline: "한 줄 요약",
       pluginSettings: "플러그인 설정",
@@ -173,6 +180,82 @@ export function DisplaySettings() {
   );
 }
 
+function Choice<V extends string>({
+  theme,
+  label,
+  options,
+  selected,
+  disabled,
+  onSelect,
+}: {
+  theme: PluginSidebarItemProps["theme"];
+  label: string;
+  options: { value: V; text: string }[];
+  selected: V;
+  disabled: boolean;
+  onSelect: (value: V) => void;
+}) {
+  const c = theme.colors;
+  const size = theme.fontSize?.sm ?? 13;
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 12,
+        paddingHorizontal: 16,
+        paddingVertical: 12,
+      }}
+    >
+      <Text style={{ color: c.foreground, fontSize: size, fontWeight: "500" }}>
+        {label}
+      </Text>
+      <View
+        accessibilityRole="radiogroup"
+        accessibilityLabel={label}
+        style={{
+          flexDirection: "row",
+          backgroundColor: c.surface0,
+          borderRadius: 7,
+          padding: 2,
+          borderWidth: 1,
+          borderColor: c.border,
+        }}
+      >
+        {options.map((option) => {
+          const active = selected === option.value;
+          return (
+            <Pressable
+              key={option.value}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: active }}
+              disabled={disabled}
+              onPress={() => onSelect(option.value)}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 5,
+                backgroundColor: active ? c.surface2 : "transparent",
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: size - 1,
+                  fontWeight: active ? "600" : "400",
+                  color: active ? c.foreground : c.foregroundMuted,
+                }}
+              >
+                {option.text}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
 export function OptionsPopover({
   theme,
   close,
@@ -193,6 +276,18 @@ export function OptionsPopover({
     if (!ready || settings.saving || settings.values.displayAs === displayAs)
       return;
     void settings.save({ ...settings.values, displayAs }, settings.revision);
+  };
+  const saveBasis = (estimateBasis: EstimateBasis) => {
+    if (
+      !ready ||
+      settings.saving ||
+      settings.values.estimateBasis === estimateBasis
+    )
+      return;
+    void settings.save(
+      { ...settings.values, estimateBasis },
+      settings.revision,
+    );
   };
 
   return (
@@ -229,65 +324,30 @@ export function OptionsPopover({
         {!ready || settings.saveError ? (
           <DisplayFeedback settings={settings} label={t("options")} />
         ) : (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 12,
-              paddingHorizontal: 16,
-              paddingVertical: 12,
-            }}
-          >
-            <Text
-              style={{
-                color: c.foreground,
-                fontSize: size,
-                fontWeight: "500",
-              }}
-            >
-              {t("displayAs")}
-            </Text>
-            <View
-              style={{
-                flexDirection: "row",
-                backgroundColor: c.surface0,
-                borderRadius: 7,
-                padding: 2,
-                borderWidth: 1,
-                borderColor: c.border,
-              }}
-            >
-              {(["remaining", "used"] as const).map((opt) => {
-                const selected = settings.values.displayAs === opt;
-                return (
-                  <Pressable
-                    key={opt}
-                    accessibilityRole="radio"
-                    accessibilityState={{ selected }}
-                    disabled={settings.saving}
-                    onPress={() => saveDisplayAs(opt)}
-                    style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 4,
-                      borderRadius: 5,
-                      backgroundColor: selected ? c.surface2 : "transparent",
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: size - 1,
-                        fontWeight: selected ? "600" : "400",
-                        color: selected ? c.foreground : c.foregroundMuted,
-                      }}
-                    >
-                      {t(opt)}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
+          <>
+            <Choice
+              theme={theme}
+              label={t("displayAs")}
+              options={(["remaining", "used"] as const).map((value) => ({
+                value,
+                text: t(value),
+              }))}
+              selected={settings.values.displayAs}
+              disabled={settings.saving}
+              onSelect={saveDisplayAs}
+            />
+            <Choice
+              theme={theme}
+              label={t("estimateBasis")}
+              options={(["cumulative", "recent"] as const).map((value) => ({
+                value,
+                text: t(value),
+              }))}
+              selected={settings.values.estimateBasis}
+              disabled={settings.saving}
+              onSelect={saveBasis}
+            />
+          </>
         )}
         <View style={{ height: 1, backgroundColor: c.border }} />
         <Pressable
