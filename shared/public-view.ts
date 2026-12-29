@@ -263,7 +263,7 @@ export function buildPublicUsage(
       if (details.length) account.details = details;
       if (card.running !== undefined) account.running = card.running;
     }
-    return { account, orderId: card.orderId };
+    return { account, orderId: card.orderId, orderSlot: card.orderSlot };
   });
 
   return {

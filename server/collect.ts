@@ -22,6 +22,9 @@ const order = new Map([
   ["codex", 1],
   ["antigravity", 2],
 ]);
+export function sourceRank(source: string | undefined) {
+  return source ? (order.get(source) ?? 99) : 100;
+}
 function icon(raw: unknown) {
   if (typeof raw !== "string") return;
   const svg = raw.trim();
@@ -66,6 +69,13 @@ const report = z.object({
   planLabel: z.string().nullish(),
   observedAt: z.string().nullish(),
   windows: z.array(windowSchema).optional(),
+});
+const fallbackEntry = z.object({
+  id: z.string().min(1).optional(),
+  sourceId: z.string().min(1),
+  icon: z.unknown().optional(),
+  sourceLabel: z.string().optional(),
+  account: z.object({ label: z.string().optional() }).nullish(),
 });
 const entry = z.object({
   id: z.string().min(1),
@@ -115,10 +125,17 @@ export function collect(
 ): ViewData {
   if (!Array.isArray(raw)) throw new Error("Invalid usage list");
   const cards: ViewData["cards"] = [];
-  const entries = raw.map((input) => entry.safeParse(input));
+  const entries = raw.map((input) => {
+    const parsed = entry.safeParse(input);
+    if (parsed.success) return { kind: "full" as const, data: parsed.data };
+    const fallback = fallbackEntry.safeParse(input);
+    if (fallback.success)
+      return { kind: "fallback" as const, data: fallback.data };
+    return { kind: "invalid" as const };
+  });
   const seen = new Set<string>();
   for (const result of entries) {
-    if (!result.success) continue;
+    if (result.kind === "invalid" || !result.data.id) continue;
     if (seen.has(result.data.id)) throw new Error("Duplicate report");
     seen.add(result.data.id);
   }
@@ -128,19 +145,41 @@ export function collect(
   }
   // Same default card order as the dashboard sanitizer. Never expose the report ID.
   entries.sort((a, b) => {
-    if (!a.success || !b.success) return Number(b.success) - Number(a.success);
+    if (a.kind === "invalid" || b.kind === "invalid")
+      return Number(a.kind === "invalid") - Number(b.kind === "invalid");
+    const aId = a.data.id ?? "";
+    const bId = b.data.id ?? "";
     return (
       (order.get(a.data.sourceId) ?? 99) - (order.get(b.data.sourceId) ?? 99) ||
-      (a.data.id < b.data.id ? -1 : a.data.id > b.data.id ? 1 : 0)
+      (aId < bId ? -1 : aId > bId ? 1 : 0)
     );
   });
   for (const parsed of entries) {
-    if (!parsed.success) {
+    if (parsed.kind === "invalid") {
       cards.push({
         title: "Unknown source",
         status: "unavailable",
         observed: null,
         meters: [],
+      });
+      continue;
+    }
+    if (parsed.kind === "fallback") {
+      const f = parsed.data;
+      const orderId = f.id ? reportKey(f.sourceId, f.id) : undefined;
+      if (orderId && f.id) reportIds?.set(orderId, f.id);
+      const accountLabel = name(f.account?.label, "") || undefined;
+      cards.push({
+        title: name(f.sourceLabel, "Unknown source"),
+        ...(orderId && { orderId }),
+        accountLabel,
+        status: "unavailable",
+        observed: null,
+        meters: [],
+        source: order.has(f.sourceId)
+          ? f.sourceId
+          : "source-" + hash(f.sourceId).slice(0, 16),
+        icon: icon(f.icon),
       });
       continue;
     }
