@@ -68,6 +68,7 @@ const view = z.object({
       cached: z.boolean().optional(),
       title: z.string(),
       orderId: cardKey.optional(),
+      orderSlot: cardKey.optional(),
       source: z.string().optional(),
       plan: z.string().optional(),
       icon: z.string().optional(),

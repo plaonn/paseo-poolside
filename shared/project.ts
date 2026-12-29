@@ -133,6 +133,7 @@ export function projectAccounts(
       source,
       key: n === 1 ? source : source + "#" + n,
       orderId: card.orderId,
+      ...(card.orderSlot && { orderSlot: card.orderSlot }),
       name: card.title + (multiple ? " #" + n : ""),
       plan: card.plan,
       accountLabel: card.accountLabel,
@@ -167,16 +168,15 @@ export function projectAccounts(
 }
 
 // The saved card order; unsaved cards keep sampler order after the saved ones.
-export function inCardOrder<T extends { orderId?: string }>(
-  accounts: T[],
-  order: string[] | undefined,
-): T[] {
+export function inCardOrder<
+  T extends { orderId?: string; orderSlot?: string },
+>(accounts: T[], order: string[] | undefined): T[] {
   const rank = new Map(order?.map((id, i) => [id, i]));
-  return [...accounts].sort(
-    (a, b) =>
-      (rank.get(a.orderId ?? "") ?? rank.size) -
-      (rank.get(b.orderId ?? "") ?? rank.size),
-  );
+  const position = (account: T) =>
+    (account.orderId !== undefined ? rank.get(account.orderId) : undefined) ??
+    (account.orderSlot !== undefined ? rank.get(account.orderSlot) : undefined) ??
+    rank.size;
+  return [...accounts].sort((a, b) => position(a) - position(b));
 }
 
 // Translate only the already sanitized host snapshot. The frame cannot query the daemon.

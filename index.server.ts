@@ -42,6 +42,7 @@ export default function contribute(server: PluginServerContext) {
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
   const dir = join(home, "plugin-data", "poolside");
   const { history, save } = openHistory(dir);
+  const order = openOrder(dir);
   const stop = new AbortController();
   let resets: ReturnType<typeof resetScheduler> | undefined;
   const usage = sampler(
@@ -60,7 +61,11 @@ export default function contribute(server: PluginServerContext) {
       return JSON.parse(stdout);
     },
     stop.signal,
-    () => resets?.sampled(),
+    () => {
+      const current = usage.read(true);
+      if (!current.failed) order.observe(current.cards);
+      resets?.sampled();
+    },
   );
   const activity = activityTracker(stop.signal);
   const value = (state: Awaited<ReturnType<typeof automatic.read>>) =>
@@ -74,7 +79,6 @@ export default function contribute(server: PluginServerContext) {
   const unsubscribe = automatic.subscribe((state) =>
     resets.apply(value(state)),
   );
-  const order = openOrder(dir);
   let displayAs: DisplayAs = "remaining";
   let estimateBasis: EstimateBasis = "cumulative";
   let sawDisplayEvent = false;
@@ -91,8 +95,7 @@ export default function contribute(server: PluginServerContext) {
   const view = (detail?: boolean) => {
     const running = activity.read();
     return {
-      ...usage.read(detail),
-      order: order.get(),
+      ...order.apply(usage.read(detail)),
       ...(running && { activity: running }),
     };
   };
