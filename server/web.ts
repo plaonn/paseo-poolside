@@ -7,6 +7,7 @@ import {
 import type { AddressInfo } from "node:net";
 import { dashboardCss, dashboardScript } from "../shared/dashboard-core";
 import { POOLSIDE_LOGO_URI } from "../shared/brand";
+import { ICON_192, ICON_512 } from "../shared/web-icons";
 import type { PublicUsageDoc } from "../shared/public-view";
 import {
   WEB_HOST,
@@ -29,7 +30,7 @@ const COMMON_HEADERS: Readonly<Record<string, string>> = {
 };
 
 export const HTML_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 // Only for the page itself, and only when the host opted in. The directive is
 // left out rather than widened: "*" does not match browser extension origins.
 export const EMBED_HTML_CSP = HTML_CSP.replace("; frame-ancestors 'none'", "");
@@ -43,6 +44,9 @@ const HTML_BODY = Buffer.from(
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>Poolside</title>
+  <meta name="theme-color" content="#141517">
+  <link rel="icon" href="./icon-192.png" type="image/png">
+  <link rel="manifest" href="./manifest.webmanifest">
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
@@ -54,6 +58,7 @@ const HTML_BODY = Buffer.from(
   </header>
   <div id="meta" role="status">Loading…</div>
   <main id="app"></main>
+  <footer class="web-footer"><a href="https://github.com/plaonn/paseo-poolside" target="_blank" rel="noopener noreferrer">Poolside on GitHub</a></footer>
   <script src="./app.js" defer></script>
 </body>
 </html>
@@ -63,6 +68,15 @@ const HTML_BODY = Buffer.from(
 
 const CSS_BODY = Buffer.from(dashboardCss("web"), "utf8");
 const JS_BODY = Buffer.from(dashboardScript("web"), "utf8");
+const MANIFEST_BODY = Buffer.from(JSON.stringify({
+  name: "Poolside", short_name: "Poolside",
+  start_url: "./", scope: "./", display: "standalone",
+  background_color: "#141517", theme_color: "#141517",
+  icons: [
+    { src: "./icon-192.png", sizes: "192x192", type: "image/png" },
+    { src: "./icon-512.png", sizes: "512x512", type: "image/png" },
+  ],
+}), "utf8");
 const NOT_FOUND_BODY = Buffer.from("Not Found\n", "utf8");
 const BAD_REQUEST_BODY = Buffer.from("Bad Request\n", "utf8");
 const FORBIDDEN_BODY = Buffer.from("Forbidden\n", "utf8");
@@ -196,11 +210,14 @@ export function createWebRequestHandler(
         );
         return;
       case "/favicon.ico":
-        res.writeHead(204, {
-          ...COMMON_HEADERS,
-          "Content-Security-Policy": ASSET_CSP,
-        });
-        res.end();
+      case "/icon-192.png":
+        send(res, 200, ICON_192, "image/png", ASSET_CSP, headOnly);
+        return;
+      case "/icon-512.png":
+        send(res, 200, ICON_512, "image/png", ASSET_CSP, headOnly);
+        return;
+      case "/manifest.webmanifest":
+        send(res, 200, MANIFEST_BODY, "application/manifest+json; charset=utf-8", ASSET_CSP, headOnly);
         return;
       case "/usage.json": {
         try {

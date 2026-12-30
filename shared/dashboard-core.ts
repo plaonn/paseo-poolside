@@ -237,7 +237,10 @@ const WEB_CSS = String.raw`  .web-head {
   }
   .web-head { flex-wrap: wrap; }
   .web-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .web-logo { display: block; flex: none; }`;
+  .web-logo { display: block; flex: none; }
+  .web-footer { margin-top: 20px; font-size: 12px; text-align: center; }
+  .web-footer a { color: var(--dim); }
+  .web-footer a:hover, .web-footer a:focus-visible { color: var(--fg); }`;
 
 export function dashboardCss(mode: "frame" | "web"): string {
   return COMMON_CSS + "\n" + (mode === "frame" ? FRAME_CSS : WEB_CSS);
