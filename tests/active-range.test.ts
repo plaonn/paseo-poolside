@@ -178,8 +178,9 @@ test("a used-up window reserves nothing and says so in the count tooltip", () =>
   });
   const [count] = byClass(ui.app, "row-slots");
   assert.equal(count.textContent, "2.8/5");
-  assert.equal(byClass(count, "row-slots-times")[0].textContent, " × ");
-  assert.equal(byClass(count, "row-slots-unit")[0].textContent, "5h");
+  const [unit] = byClass(count, "row-slots-group");
+  assert.equal(byClass(unit, "row-slots-times")[0].textContent, "×");
+  assert.equal(byClass(unit, "row-slots-unit")[0].textContent, "5h");
   assert.equal(count.getAttribute("aria-label"), "2.8 left after this 5h / 5 per week");
   assert.equal(
     (count as Node & { title?: string }).title,

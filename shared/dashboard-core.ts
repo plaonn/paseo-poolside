@@ -59,7 +59,9 @@ const COMMON_CSS = String.raw`  :root {
   .row-left { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; flex-wrap: wrap; }
   .row-label { font-weight: 500; min-width: 0; }
   .row-slots { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .row-slots-unit { background: var(--pill); border-radius: 999px; padding: 1px 5px; font-size: 11px; }
+  .row-slots-group { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px;
+    padding: 1px 2px 1px 4px; background: var(--pill); border-radius: 999px; }
+  .row-slots-unit { background: color-mix(in srgb, var(--fg) 13%, var(--pill)); border-radius: 999px; padding: 0 4px; font-size: 11px; }
   .row-right { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
   .row-pct { font-variant-numeric: tabular-nums; font-weight: 500; white-space: nowrap; }
   span.bar { display: block; }
@@ -1434,7 +1436,9 @@ const RENDER_BODY = (readOnly: boolean) => String.raw`function render(doc) {
       const slotSummary = !resetPassed ? fmtRowSlots(a, w, rem, actSt, T) : null;
       if (slotSummary) {
         const rs = el("span", "row-slots", slotSummary.text.replace(/(?:회|\s*×5h)$/, ""));
-        rs.append(el("span", "row-slots-times", " × "), el("span", "row-slots-unit", "5h"));
+        const unit = el("span", "row-slots-group");
+        unit.append(el("span", "row-slots-times", "×"), el("span", "row-slots-unit", "5h"));
+        rs.append(unit);
         rs.title = slotSummary.tip;
         rs.setAttribute("role", "group");
         rs.setAttribute("aria-label", slotSummary.tip);

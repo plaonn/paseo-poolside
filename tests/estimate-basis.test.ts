@@ -211,8 +211,9 @@ test("an aged idle reading keeps the estimate without an active window", () => {
   assert.match(text(weekly), /마지막 측정/);
   const count = byClass(weekly, "row-slots")[0];
   assert.match(count.textContent, /^≈[\d.]+\/[\d.]+$/);
-  assert.equal(byClass(count, "row-slots-times")[0].textContent, " × ");
-  assert.equal(byClass(count, "row-slots-unit")[0].textContent, "5h");
+  const [unit] = byClass(count, "row-slots-group");
+  assert.equal(byClass(unit, "row-slots-times")[0].textContent, "×");
+  assert.equal(byClass(unit, "row-slots-unit")[0].textContent, "5h");
   assert.ok(count.getAttribute("aria-label"));
   assert.ok(byClass(weekly, "cut").length > 0);
   for (const cls of ["slot", "slot-pace", "pace", "slot-rem", "stripe"])
