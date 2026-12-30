@@ -26,7 +26,7 @@ import {
 import { project } from "../shared/project";
 import { buildPublicUsage } from "../shared/public-view";
 import { POOLSIDE_LOGO_SVG, POOLSIDE_LOGO_URI } from "../shared/brand";
-import { ICON_192, ICON_512 } from "../shared/web-icons";
+import { FAVICON_ICO, ICON_192, ICON_512 } from "../shared/web-icons";
 import { findSvgIconProblem } from "@getpaseo/plugin";
 import { FIVE, FRESH, WEEK, type ViewData } from "../shared/report";
 import {
@@ -522,8 +522,16 @@ test("HTTP server enforces loopback bind, headers, CSP, no-store, allowed method
 
   const favicon = await httpFetch(srv.port, "/favicon.ico");
   assert.equal(favicon.status, 200);
-  assert.equal(favicon.headers["content-type"], "image/png");
+  assert.equal(favicon.headers["content-type"], "image/x-icon");
+  assert.equal(FAVICON_ICO.readUInt16LE(0), 0);
+  assert.equal(FAVICON_ICO.readUInt16LE(2), 1);
+  assert.equal(FAVICON_ICO.readUInt16LE(4), 2);
   assertCommonHeaders(favicon.headers, ASSET_CSP);
+  assert.match(home.body, /<link rel="icon" href="\.\/favicon\.ico" sizes="16x16 32x32" type="image\/x-icon">/);
+  assert.match(home.body, /<link rel="icon" href="\.\/icon-192\.png" sizes="192x192" type="image\/png">/);
+  assert.match(home.body, /<svg class="gh-mark"[^>]*aria-hidden="true"[^>]*>/);
+  assert.match(home.body, /<path[^>]*fill="currentColor"/);
+  assert.match(home.body, /<span>Poolside on GitHub<\/span>/);
   const manifest = await httpFetch(srv.port, "/manifest.webmanifest");
   assertCommonHeaders(manifest.headers, ASSET_CSP);
   const parsedManifest = JSON.parse(manifest.body);
