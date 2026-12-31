@@ -3,6 +3,11 @@
   "name": "Poolside",
   "description": "Usage meters, weekly scales, sidebar pins and manual refresh for this host.",
   "icon": "assets/icon.png",
-  "media": ["assets/usage-modal.png", "assets/used-mode.png"],
-  "requirements": { "paseo": ">=0.21.3" }
+  "media": [
+    "assets/hero-ratios.png",
+    "assets/comparison-ratios.png"
+  ],
+  "requirements": {
+    "paseo": ">=0.21.3"
+  }
 }
