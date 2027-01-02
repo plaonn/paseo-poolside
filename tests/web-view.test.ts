@@ -26,6 +26,7 @@ import {
 import { project } from "../shared/project";
 import { buildPublicUsage } from "../shared/public-view";
 import { POOLSIDE_LOGO_SVG, POOLSIDE_LOGO_URI } from "../shared/brand";
+import { FAVICON_ICO, ICON_192, ICON_512 } from "../shared/web-icons";
 import { findSvgIconProblem } from "@getpaseo/plugin";
 import { FIVE, FRESH, WEEK, type ViewData } from "../shared/report";
 import {
@@ -435,14 +436,14 @@ test("public /usage.json strict allowlist strips PII, IDs, hashes, plans, detail
     assert.doesNotMatch(jsonRes.body, pat, `usage.json leaked ${pat}`);
   }
 
-  // Read-only HTML/CSS/JS must omit write controls, postMessage, storage, and external URLs.
+  // The single explicit repository link is the only permitted external URL.
   for (const [label, body] of [
     ["html", htmlRes.body],
     ["css", cssRes.body],
     ["js", jsRes.body],
   ] as const) {
     assert.doesNotMatch(
-      body,
+      label === "html" ? body.replace('https://github.com/plaonn/paseo-poolside', '') : body,
       /postMessage|sessionStorage|indexedDB|document\.cookie|refreshButton|addPin|onpointerdown|relocate|localOrder|method:\s*["']|https?:\/\//i,
       `${label} must not contain write controls or external URLs`,
     );
@@ -520,8 +521,37 @@ test("HTTP server enforces loopback bind, headers, CSP, no-store, allowed method
   assertCommonHeaders(head.headers, ASSET_CSP);
 
   const favicon = await httpFetch(srv.port, "/favicon.ico");
-  assert.equal(favicon.status, 204);
+  assert.equal(favicon.status, 200);
+  assert.equal(favicon.headers["content-type"], "image/x-icon");
+  assert.equal(FAVICON_ICO.readUInt16LE(0), 0);
+  assert.equal(FAVICON_ICO.readUInt16LE(2), 1);
+  assert.equal(FAVICON_ICO.readUInt16LE(4), 2);
   assertCommonHeaders(favicon.headers, ASSET_CSP);
+  assert.match(home.body, /<link rel="icon" href="\.\/favicon\.ico" sizes="16x16 32x32" type="image\/x-icon">/);
+  assert.match(home.body, /<link rel="icon" href="\.\/icon-192\.png" sizes="192x192" type="image\/png">/);
+  assert.match(home.body, /<svg class="gh-mark"[^>]*aria-hidden="true"[^>]*>/);
+  assert.match(home.body, /<path[^>]*fill="currentColor"/);
+  assert.match(home.body, /<span>Poolside on GitHub<\/span>/);
+  const manifest = await httpFetch(srv.port, "/manifest.webmanifest");
+  assertCommonHeaders(manifest.headers, ASSET_CSP);
+  const parsedManifest = JSON.parse(manifest.body);
+  assert.equal(parsedManifest.start_url, "./");
+  assert.equal(parsedManifest.scope, "./");
+  assert.equal(parsedManifest.id, undefined); // Defaults to start_url, including a proxy mount path.
+  assert.deepEqual(parsedManifest.icons.map((icon: { sizes: string }) => icon.sizes), ["192x192", "512x512"]);
+  for (const [icon, size] of [[ICON_192, 192], [ICON_512, 512]] as const) {
+    assert.equal(icon.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+    assert.equal(icon.readUInt32BE(16), size);
+    assert.equal(icon.readUInt32BE(20), size);
+  }
+  assert.deepEqual(ICON_512, readFileSync(new URL("../assets/icon.png", import.meta.url)));
+  for (const path of ["/icon-192.png", "/icon-512.png"]) {
+    const icon = await httpFetch(srv.port, path);
+    assert.equal(icon.status, 200);
+    assert.equal(icon.headers["content-type"], "image/png");
+    assertCommonHeaders(icon.headers, ASSET_CSP);
+  }
+  assert.match(home.body, /https:\/\/github\.com\/plaonn\/paseo-poolside/);
 
   for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
     const res = await httpFetch(srv.port, "/usage.json", method);

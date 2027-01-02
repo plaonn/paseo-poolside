@@ -209,7 +209,12 @@ test("an aged idle reading keeps the estimate without an active window", () => {
   assert.match(text(five), /이전 측정 \(21분 전\)/);
   assert.match(text(five), /재설정 시각 미확인/);
   assert.match(text(weekly), /마지막 측정/);
-  assert.match(byClass(weekly, "row-slots")[0].textContent, /회/);
+  const count = byClass(weekly, "row-slots")[0];
+  assert.match(count.textContent, /^≈[\d.]+\/[\d.]+$/);
+  const [unit] = byClass(count, "row-slots-group");
+  assert.equal(byClass(unit, "row-slots-times")[0].textContent, "×");
+  assert.equal(byClass(unit, "row-slots-unit")[0].textContent, "5h");
+  assert.ok(count.getAttribute("aria-label"));
   assert.ok(byClass(weekly, "cut").length > 0);
   for (const cls of ["slot", "slot-pace", "pace", "slot-rem", "stripe"])
     assert.equal(byClass(frame.app, cls).length, 0, cls);
@@ -333,7 +338,7 @@ test("a zero-floor estimate is drawn as uncertain with no active rail", () => {
   for (const estimateBasis of ["cumulative", "recent"]) {
     frame.send({ type: "poolside", doc, estimateBasis });
     const weekly = byClass(frame.app, "row")[1];
-    assert.equal(byClass(weekly, "row-slots")[0].textContent, "≈17.7/30 ×5h");
+    assert.equal(byClass(weekly, "row-slots")[0].textContent, "≈17.7/30");
     assert.ok(byClass(weekly, "cut").length > 0);
     assert.ok(byClass(weekly, "cut").every((n) => /\bprelim\b/.test(n.className)));
     for (const cls of ["slot", "slot-pace", "slot-rem", "stripe", "blocked"])

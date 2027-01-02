@@ -4,7 +4,9 @@
 
 Poolside is a usage panel for Paseo. It shows remaining allowances, reset countdowns and a measured weekly scale for matching five-hour windows. It runs on the selected host without a separate dashboard service.
 
-![Poolside dialog over a Paseo workspace, with five-hour and weekly meters for Claude, Codex and Antigravity](assets/usage-modal.png)
+![Poolside usage overview with sample data](assets/hero-ratios.png)
+
+![Poolside panel and web dashboard compared using sample data](assets/comparison-ratios.png)
 
 Screenshots use sample data.
 
